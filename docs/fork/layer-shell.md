@@ -23,6 +23,14 @@ its popovers, notification banner, dock, the overview's controls, **`Top`**, win
   so chrome is never visible but dead, or covered but live. A new chrome hit test must do the same.
 - An open popover still holds the pointer. A press on an `Overlay` surface over it closes it.
 
+## Space at the top
+
+Our panel's strut goes to the layer map (`LayerMap::set_reserved_top`, from `compute_working_area`),
+which reserves it before it places anything: a client's top bar sits under the panel, and the
+windows start under the bar. A surface with exclusive zone `-1` gets the whole output, as the
+protocol requires — a wallpaper has to reach under the panel. The strut does not follow the panel's
+slide over a fullscreen window, or every bar would be reconfigured each time.
+
 ## The overview and App Exposé
 
 - **`Top` surfaces fade out as they open**, with the panel's background. From the moment they start
@@ -47,10 +55,6 @@ is a setting of its own.
 
 ## Open
 
-- **A client's top bar is placed under our panel.** `LayerMap::arrange` starts from the whole output
-  and `compute_working_area` (`src/layout/workspace.rs`) adds the panel's strut afterwards, so a 30px
-  bar sits at y=0 and leaves a 30px dead strip under the panel. The strut has to be reserved inside
-  the layer map, before it places anything.
 - **Never run against real clients.** Wanted: a bar (waybar), a launcher (fuzzel), a region picker
   (slurp), a wallpaper (swaybg) and an on-screen keyboard (wvkbd), at 1× and a fractional scale, on
   two displays, across an unplug.

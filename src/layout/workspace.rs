@@ -4197,19 +4197,21 @@ impl<W: LayoutElement> Workspace<W> {
 }
 
 pub(super) fn compute_working_area(output: &Output, options: &Options) -> Rectangle<f64, Logical> {
-    let mut area = layer_map_for_output(output).non_exclusive_zone().to_f64();
-
     // In GNOME (floating) mode the top panel reserves a strut at the top of the
     // output, exactly like gnome-shell's `set_builtin_struts`. Applying it here,
     // at the single working-area chokepoint, means maximize, edge-tiling,
     // floating placement and the overview picker slots all inset uniformly.
-    if options.layout.windowing_mode == WindowingMode::Floating {
-        let inset = crate::ui::panel::panel_height().min(area.size.h);
-        area.loc.y += inset;
-        area.size.h -= inset;
-    }
-
-    area
+    //
+    // The layer map takes it out before it places any surface, so a client's bar goes below the
+    // panel and what it reserves is stacked on the panel's strut rather than overlapping it.
+    let reserved = if options.layout.windowing_mode == WindowingMode::Floating {
+        crate::ui::panel::panel_height().ceil() as i32
+    } else {
+        0
+    };
+    let mut layers = layer_map_for_output(output);
+    layers.set_reserved_top(reserved);
+    layers.non_exclusive_zone().to_f64()
 }
 
 /// How much further the active workspace's shadow is thrown than its neighbours'.

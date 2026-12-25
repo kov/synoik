@@ -286,7 +286,8 @@ fn map_layer(
 
     let l = f.client(id).layer(&surface);
     l.attach_new_buffer();
-    l.set_size(size.0, size.1);
+    // 0 asks for the anchored extent; any buffer size will do for the content.
+    l.set_size(size.0.max(1), size.1.max(1));
     l.ack_last_and_commit();
     f.double_roundtrip(id);
     f.settle();
@@ -452,6 +453,66 @@ fn opening_the_overview_ends_a_bars_popup_grab() {
         assert_eq!(grabbed(&mut f), !ends, "{layer:?} {kb_interactivity:?}");
         assert_eq!(f.synoik().popup_grab.is_none(), ends);
     }
+}
+
+/// Our panel reserves its strip before any client does, so a client's top bar sits right under it
+/// and the windows start under the bar. A surface that ignores exclusive zones, such as a
+/// wallpaper or an area selector, still gets the whole output.
+#[test]
+fn a_top_bar_goes_below_our_panel() {
+    let mut f = Fixture::new();
+    f.add_output(1, (1920, 1080));
+    let id = f.add_client();
+    let output = f.synoik_output(1);
+    let panel = crate::ui::panel::panel_height();
+
+    let full = map_layer(
+        &mut f,
+        id,
+        Layer::Background,
+        (0, 0),
+        LayerConfigureProps {
+            anchor: Some(Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right),
+            exclusive_zone: Some(-1),
+            ..Default::default()
+        },
+    );
+    let bar = map_layer(
+        &mut f,
+        id,
+        Layer::Top,
+        (0, 30),
+        LayerConfigureProps {
+            anchor: Some(Anchor::Top | Anchor::Left | Anchor::Right),
+            exclusive_zone: Some(30),
+            ..Default::default()
+        },
+    );
+
+    assert_eq!(
+        f.client(id).layer(&full).configures_received[0].1.size,
+        (1920, 1080)
+    );
+    assert_eq!(
+        f.client(id).layer(&bar).configures_received[0].1.size,
+        (1920, 30)
+    );
+    let zone = layer_map_for_output(&output).non_exclusive_zone().to_f64();
+    let top_bar_y = |f: &mut Fixture| {
+        let map = layer_map_for_output(&output);
+        let y = map
+            .layers_on(smithay::wayland::shell::wlr_layer::Layer::Top)
+            .map(|l| f64::from(map.layer_geometry(l).unwrap().loc.y))
+            .next();
+        drop(map);
+        let working_area = f.synoik().layout.active_workspace().unwrap().working_area();
+        (y.unwrap(), working_area)
+    };
+    let (y, working_area) = top_bar_y(&mut f);
+    assert_eq!(y, panel);
+    assert_eq!(working_area, zone);
+    assert_eq!(working_area.loc.y, panel + 30.);
+    assert_eq!(working_area.size.h, 1080. - panel - 30.);
 }
 
 /// A client's bar leaves with the desktop when the overview opens: it takes neither pointer nor
