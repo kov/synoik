@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: GPL-3.0-only -->
 
-# GNOME 51 beta — inventory of upstream changes that touch us
+# GNOME 51 — inventory of upstream changes that touch us
 
 Reference points (all four checkouts under `~/Projects`, fetched; **HEADs stay at 50.x** — read 51
 with `git show 51.beta:<path>` or a throwaway worktree, never by switching the checkout):
@@ -19,8 +19,8 @@ any **[R]** item, confirm it is not already in our reference with
 `git log --cherry-pick --right-only --no-merges 50.3...51.beta -- <path>` (three dots). Feature-sized
 items below cannot be in 50.3; the exposure is bugfix-shaped ones from 51.alpha.
 
-Post-freeze on `main`, not in `51.beta`: mutter 123, gnome-shell 41, g-c-c 35 commits. Re-check
-before acting on anything here close to 51.0.
+Sections 1–15 read `51.beta`. Section 16 covers mutter and gnome-shell from there to `51.2`
+(2026-12-01) and `main` as of 2026-12-25; gnome-session and g-c-c are not covered past beta.
 
 Each item is tagged:
 **[R]** reconcile — behaviour we already ported changed upstream ·
@@ -73,8 +73,11 @@ serve.
   (`meta_stage_add_redraw_clip_filter`, `a28572caff`): whenever a redraw clip intersects a blurred
   surface's sample region, the clip is *unioned* with it. That is the upstream answer to
   "what must be redrawn when something behind a blurred surface changes". Compare against ours.
-- **[R] blur is skipped in clone paint** (`clutter_actor_is_in_clone_paint`) — i.e. no blur in
-  window previews/overview clones. Check what we do in the overview.
+- **[R] blur is drawn in clones and offscreens** (`32a5f76579`), each with its own transform and
+  scaled radius, so window previews keep their blur.
+- **[R] the grain is anchored to the surface** (`36e08f8fd8`): interleaved gradient noise with a
+  triangular distribution, in texture coordinates. Ours hashes `gl_FragCoord`
+  (`synoik-vk/shaders/postprocess.frag`), so the grain stays put on screen while a window moves.
 - **[N] `clutter_blur_node_new_from_framebuffer(fb, x, y, w, h, radius, saturation, noise, opacity)`**
   — a single paint node that reads the *stage view framebuffer* as the source, at
   `radius * view_scale`. Confirms the "blur samples the already-composited scene, not a
@@ -117,7 +120,8 @@ Owner doc: `docs/fork/client-blur.md` (gaps 4–7 were open).
 - **[N] conflicting-session dialog on the login screen** (`js/gdm/conflictingSessionDialog.js`).
 - **[R] authPrompt UX**: preemptive input is captured *before* the entry is sensitive
   (`ac213dc9c`), preemptive input is allowed again after `verificationFailed` (`fa0f5cc6e`),
-  `isprint()` replaces `isgraph()` for what counts as preemptive input (`8caa35b7c`), the back
+  what counts as preemptive input is still `isgraph()`, so space only wakes the screen
+  (`23064ee38`), the back
   button returns to step 1 instead of a full reset (`878968f8e`), reset is skipped after successful
   verification (`ffa78371a`), the spinner is no longer delayed (`b8700d3f9`), `_entryArea` fades in
   rather than appearing (`07bc0a159`), and both dialogs vertically centre using a fixed height
@@ -179,7 +183,7 @@ Owner doc: `docs/fork/client-blur.md` (gaps 4–7 were open).
   `text-align: end` (`_calendar.scss`, `_message-list.scss`).
 - **[R] `StEntry` supports the COPY/CUT/PASTE action keys** (`9975d7098`), and entry keybindings
   moved to a binding pool (`b2a78bf5c`, `2d460562a`). Feeds `ui::text_edit::TextEdit`.
-- **[R] hint-text margin changed**: `_entries.scss` `margin-left: $base_margin * 0.5` → `* 2`.
+- **[R] the caret is 1px with a 2px hint-text margin** (`52c382377`, `_entries.scss`).
 - **[N] `StScrollView` supports touch scrolling** (`0cfdd9f1a`), gated by a setting
   (`d4af38315`), and ad-hoc touch handling was removed from search (`dc27d75e6`).
 - **[R] `St.ButtonMask` values renamed** (`a2979bb9c`, `c3b936e4d`) — cosmetic for us.
@@ -333,6 +337,49 @@ items that reach us are the settings keys already listed in §5 and §6. Two mor
   today.
 - **[R] About panel no longer shows "Windowing System" and now reports **"GNOME Shell Version"**
   rather than "GNOME Version"** — i.e. what a user reads back to us when reporting a synoik bug.
+
+## 16. After beta: 51.0–51.2 and `main`
+
+- **[N] microphone audio in screen recordings** (`main`: `ee67f10ea`, `119761e55`) — a toggle beside
+  show-pointer, key `m`, shown only when an input exists; Opus or Vorbis for WebM. Our recorder
+  (`src/recording/`) is video-only.
+- **[N] animated brightness changes** (`main`: `a3643bce7`, on the handler rewrite `600f4bd13`) —
+  exponential smoothing, ~150 ms for user input, ~600 ms auto-brightness, ~1 s dimming, retargeting
+  mid-flight. Ours writes the target at once (`src/brightness.rs`).
+- **[N] the keyboard-backlight toggle restores the last level** (51.2: `f3ed503eb`). We have no
+  keyboard-backlight tile yet (`panel-status-port.md` Q5); build it this way.
+- **[R] airplane mode: insensitive while applying, and when a hardware switch holds it** (`main`:
+  `549d95727`, `7af0341b8`). `read_rfkill` reads the hardware flag for Bluetooth only.
+- **[R] an IBus engine's layout variant is honoured** (`63768ab8e`). We do not take a layout from
+  IBus engines at all (`src/keyboard_layout.rs` skips `ibus` sources).
+- **[R] input while preparing to sleep does not raise the lock screen** (`main`: `403f56918`), and
+  the sleep inhibitor is released once the locked curtain is shown (`8f22c945b`). Ours already waits
+  for the presented curtain; the input half is unchecked.
+- **[R] input older than the display blanking does not reset idle time** (mutter `530c97a510`).
+  `notify_activity` stamps with the current time, not the event's; unchecked whether we can hit it.
+- **[R] the overview survives monitor changes** (`main`: `9a753aa96`, `ce10cb676`).
+- **[N] custom pointer acceleration profiles** (mutter `f5d2c8cf9b`) and **stylus eraser-button
+  mapping** (mutter `2c0e7df112`).
+- **[N] `PipeWireStreamAddedV2` with the node serial** (mutter `main`: `a8ba6a72e8`) — ScreenCast
+  API 5; portals will move to it.
+- Already ours: `Lock` replying on an already-locked session, a banner updated while hiding, the
+  first item focused in a keyboard-opened menu.
+
+---
+
+## Backlog — approved imports, not started
+
+In no particular order. Details in the sections above.
+
+1. ⬜ Microphone audio in screen recordings (§16).
+2. ⬜ Animated brightness changes (§16).
+3. ⬜ Reduced motion (§6).
+4. ⬜ Keyboard-backlight tile that restores the last level (§16; `panel-status-port.md` Q5).
+5. ⬜ Selecting the screenshot area from the keyboard (§10).
+6. ⬜ Airplane mode insensitive while applying or held by a hardware switch (§16).
+7. ⬜ Blur grain anchored to the surface instead of the screen (§1).
+
+Not wanted: the login and authentication rewrite.
 
 ---
 
