@@ -2,6 +2,8 @@
 //
 // From niri, copyright Ivan Molodetskikh and the niri contributors.
 
+use std::time::Duration;
+
 use insta::assert_snapshot;
 use smithay::backend::input::ButtonState;
 use smithay::desktop::layer_map_for_output;
@@ -278,6 +280,19 @@ fn map_layer(
     size: (u16, u16),
     props: LayerConfigureProps,
 ) -> WlSurface {
+    let surface = map_layer_unsettled(f, id, layer, size, props);
+    f.settle();
+    surface
+}
+
+/// [`map_layer`], leaving what it animates still moving.
+fn map_layer_unsettled(
+    f: &mut Fixture,
+    id: ClientId,
+    layer: Layer,
+    size: (u16, u16),
+    props: LayerConfigureProps,
+) -> WlSurface {
     let l = f.client(id).create_layer(None, layer, "test");
     let surface = l.surface.clone();
     l.set_configure_props(LayerConfigureProps {
@@ -293,7 +308,6 @@ fn map_layer(
     l.set_size(size.0.max(1), size.1.max(1));
     l.ack_last_and_commit();
     f.double_roundtrip(id);
-    f.settle();
     surface
 }
 
@@ -666,22 +680,25 @@ fn a_launcher_takes_the_pointer_from_the_previews_beneath() {
             kb_interactivity: Some(KeyboardInteractivity::Exclusive),
             ..Default::default()
         };
-        map_layer(&mut f, id, Layer::Top, (1920, 1080), props);
-        // The button is live while its overlay still fades, so press before it has.
+        // The button is live while its overlay still fades, so hold the fade.
+        f.freeze_clock();
+        map_layer_unsettled(&mut f, id, Layer::Top, (1920, 1080), props);
+        assert!(preview(&mut f).1 > 0., "precondition: the button is live");
         let close = crate::ui::window_preview::close_rect(rect);
         for target in [close, rect] {
             let at = target.loc + target.size.downscale(2.).to_point();
             pointer_motion_to(&mut f, at.x, at.y);
             f.pointer_button(BTN_LEFT, ButtonState::Pressed);
             f.pointer_button(BTN_LEFT, ButtonState::Released);
-            f.settle();
             f.double_roundtrip(id);
             assert_eq!(f.synoik().layout.is_app_expose_open(), app_expose);
-            assert_eq!(preview(&mut f).1, 0., "app_expose={app_expose}");
             assert!(f.synoik().pointer_contents.layer.is_some());
             assert_eq!(f.synoik().preview_close_hovered, None);
             assert!(!f.client(id).window(&surface).close_requested);
         }
+        f.advance_clock(Duration::from_millis(1000));
+        f.settle();
+        assert_eq!(preview(&mut f).1, 0., "app_expose={app_expose}");
     }
 }
 
@@ -738,7 +755,9 @@ fn a_poking_dock_takes_the_pointer_only_where_an_icon_is() {
     assert!(f.synoik().dock.is_poking_on(&output));
     let area = f.synoik().dash_area(&output).unwrap();
     let icon = f.synoik().dash.tile_center(0, area).unwrap();
-    for (x, covered) in [(icon.x, true), (20., false)] {
+    let show_apps = f.synoik().dash.items().len();
+    let undrawn = f.synoik().dash.tile_center(show_apps, area).unwrap();
+    for (x, covered) in [(icon.x, true), (undrawn.x, false), (20., false)] {
         pointer_motion_to(&mut f, x, icon.y);
         f.settle();
         assert_eq!(f.synoik().pointer_contents.layer.is_none(), covered, "{x}");
