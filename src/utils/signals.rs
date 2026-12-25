@@ -95,7 +95,9 @@ mod platform {
 
     fn empty_sigset() -> io::Result<libc::sigset_t> {
         let mut sigset = mem::MaybeUninit::uninit();
+        // SAFETY: `sigemptyset` writes a whole set to the pointer, which is valid for one.
         if unsafe { libc::sigemptyset(sigset.as_mut_ptr()) } == 0 {
+            // SAFETY: `sigemptyset` succeeded, so the set is written.
             Ok(unsafe { sigset.assume_init() })
         } else {
             Err(io::Error::last_os_error())
@@ -104,6 +106,7 @@ mod platform {
 
     fn preferred_sigset() -> io::Result<libc::sigset_t> {
         let mut set = empty_sigset()?;
+        // SAFETY: these are all signals that exist.
         unsafe {
             add_signal(&mut set, libc::SIGINT)?;
             add_signal(&mut set, libc::SIGTERM)?;
@@ -116,8 +119,11 @@ mod platform {
         Ok(set)
     }
 
-    // SAFETY: `signum` must be a valid signal number.
+    /// # Safety
+    ///
+    /// `signum` must be a valid signal number.
     unsafe fn add_signal(set: &mut libc::sigset_t, signum: libc::c_int) -> io::Result<()> {
+        // SAFETY: `set` is an initialised set, and the caller vouches for `signum`.
         if unsafe { libc::sigaddset(set, signum) } == 0 {
             Ok(())
         } else {
@@ -127,6 +133,8 @@ mod platform {
 
     fn set_sigmask(set: &libc::sigset_t) -> io::Result<()> {
         let oldset = std::ptr::null_mut(); // ignore old mask
+                                           // SAFETY: `set` is an initialised set, and null asks for
+                                           // no copy of the old one.
         if unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, set, oldset) } == 0 {
             Ok(())
         } else {

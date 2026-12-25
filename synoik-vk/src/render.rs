@@ -511,6 +511,9 @@ impl RenderTarget {
         })?;
 
         let mut pixels = vec![0u8; size as usize];
+        // SAFETY: `buf_mem` is host-visible and coherent, holds at least `size` bytes and is not
+        // mapped, and `pixels` has `size` bytes. The submit was waited for, so the GPU is
+        // done with both handles.
         unsafe {
             let ptr = device
                 .map_memory(buf_mem, 0, size, vk::MemoryMapFlags::empty())
@@ -754,6 +757,10 @@ pub fn sampler_set_layout(gpu: &Gpu) -> Result<vk::DescriptorSetLayout> {
 }
 
 /// View a `repr(C)` POD as bytes for `cmd_push_constants`.
+///
+/// `T` must have no padding, whose bytes may not be read. A push struct of `f32`s has none.
 pub fn as_bytes<T: Copy>(v: &T) -> &[u8] {
+    // SAFETY: the bytes are those of `v`, borrowed as long as it is, and every push struct is made
+    // of `f32`s alone, so all of them are initialised.
     unsafe { std::slice::from_raw_parts((v as *const T).cast::<u8>(), std::mem::size_of::<T>()) }
 }

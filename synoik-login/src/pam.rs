@@ -336,6 +336,7 @@ impl Pam {
         // SAFETY: live handle; the result is owned by the handle and copied before return.
         let value = unsafe { pam_getenv(self.handle, name.as_ptr()) };
         (!value.is_null()).then(|| {
+            // SAFETY: not null, so it is a string of the live handle's that ends in a NUL.
             unsafe { CStr::from_ptr(value) }
                 .to_string_lossy()
                 .into_owned()

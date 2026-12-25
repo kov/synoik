@@ -290,6 +290,8 @@ fn create_filled_staging(gpu: &Gpu, data: &[u8]) -> Result<(vk::Buffer, vk::Devi
         vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
     )?;
     guard.smem = smem;
+    // SAFETY: both handles are new, and `smem` has the size and the type that `staging` requires.
+    // It is mapped for `size` bytes, the length of `data`.
     unsafe {
         device.bind_buffer_memory(staging, smem, 0)?;
         let ptr = device
@@ -813,6 +815,7 @@ impl Texture {
         // Ownership transfers to us: `vkGetMemoryFdKHR` creates a new fd per call, and closing it
         // does not free the memory (the `VkDeviceMemory` still owns that).
         let fd = unsafe { ext_fd.get_memory_fd(&get_fd) }.context("vkGetMemoryFdKHR")?;
+        // SAFETY: the export made a new descriptor, which is ours.
         let fd = unsafe { OwnedFd::from_raw_fd(fd) };
 
         const VIEWABLE: vk::ImageUsageFlags = vk::ImageUsageFlags::from_raw(
@@ -952,6 +955,7 @@ impl Texture {
             .push_next(&mut dedicated);
         let memory = unsafe { device.allocate_memory(&alloc_info, None) }.map_err(|e| {
             // On failure Vulkan did not take the fd; close our dup so it doesn't leak.
+            // SAFETY: `raw_fd` is our own duplicate, and a failed import does not take it.
             drop(unsafe { OwnedFd::from_raw_fd(raw_fd) });
             anyhow::anyhow!("import dmabuf render-target memory (vkAllocateMemory): {e}")
         })?;
@@ -1107,6 +1111,7 @@ impl Texture {
             .push_next(&mut dedicated);
         let memory = unsafe { device.allocate_memory(&alloc_info, None) }.map_err(|e| {
             // On failure Vulkan did not take the fd; close our dup so it doesn't leak.
+            // SAFETY: `raw_fd` is our own duplicate, and a failed import does not take it.
             drop(unsafe { OwnedFd::from_raw_fd(raw_fd) });
             anyhow::anyhow!("import sampled dmabuf memory (vkAllocateMemory): {e}")
         })?;
@@ -1702,6 +1707,9 @@ impl Texture {
         guard.smem = smem;
 
         let mut copies = Vec::with_capacity(regions.len());
+        // SAFETY: both handles are new, and `smem` has the size and the type that `staging`
+        // requires. It is mapped for `total` bytes, the sum of the lengths copied, one
+        // after the other.
         unsafe {
             device.bind_buffer_memory(staging, smem, 0)?;
             let base = device
@@ -1868,6 +1876,8 @@ impl Staging {
     pub fn write(&self, gpu: &Gpu, data: &[u8]) -> Result<()> {
         assert!(data.len() as vk::DeviceSize <= self.capacity);
         let device = &gpu.device;
+        // SAFETY: `memory` is host-visible, not mapped, and holds `capacity` bytes, which is
+        // checked above to cover `data`.
         unsafe {
             let ptr = device
                 .map_memory(
@@ -1890,6 +1900,8 @@ impl Staging {
         assert!(len as vk::DeviceSize <= self.capacity);
         let device = &gpu.device;
         let mut out = vec![0u8; len];
+        // SAFETY: `memory` is host-visible, not mapped, and holds `capacity` bytes, which is
+        // checked above to cover `len`, as does `out`. The caller has waited for the GPU.
         unsafe {
             let ptr = device
                 .map_memory(

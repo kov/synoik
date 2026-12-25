@@ -6766,3 +6766,36 @@ fn vulkan_texture_opaque_region_lands_where_the_element_is_drawn() {
         );
     }
 }
+
+/// A cast can be left with a buffer of an older, smaller size. The frame is refused, and nothing is
+/// written past the end.
+#[test]
+fn vulkan_a_frame_does_not_go_into_a_buffer_too_small_for_it() {
+    let mut vk = match VulkanRenderer::new() {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("skipping: no Vulkan device ({e})");
+            return;
+        }
+    };
+    let mut render = |len: usize| {
+        // Longer than what is offered, so that a write past the end is seen, not undefined.
+        let mut bytes = vec![0xAAu8; 64 * 64 * 4];
+        let dst = std::ptr::NonNull::from(&mut bytes[..len]);
+        // SAFETY: `bytes` outlives the call.
+        let res = unsafe {
+            crate::render_helpers::render_and_copy_to_memory(
+                &mut vk,
+                Size::from((64, 64)),
+                Scale::from(1.),
+                Transform::Normal,
+                dst,
+                64 * 4,
+                std::iter::empty::<SolidColorRenderElement>(),
+            )
+        };
+        (res.is_ok(), bytes.iter().all(|b| *b == 0xAA))
+    };
+    assert_eq!(render(64 * 64 * 4), (true, false));
+    assert_eq!(render(64 * 63 * 4), (false, true));
+}

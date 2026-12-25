@@ -28,8 +28,10 @@ pub struct PeerCred {
 }
 
 pub fn peer_cred(fd: BorrowedFd<'_>) -> io::Result<PeerCred> {
+    // SAFETY: `ucred` is integers, so all zeroes is a valid one.
     let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
     let mut len = size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: `cred` and `len` are live for the call, and it writes at most `len` bytes to `cred`.
     let rv = unsafe {
         libc::getsockopt(
             fd.as_raw_fd(),

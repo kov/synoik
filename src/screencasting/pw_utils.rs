@@ -759,6 +759,9 @@ impl PipeWire {
                         // Memory sink: PipeWire gave us an empty buffer to fill in, and we own the
                         // memfd behind it, exactly as mutter does
                         // (`meta-screen-cast-stream-src.c:2318-2358`).
+                        // SAFETY: PipeWire passes `add_buffer` a live buffer with the blocks that
+                        // we asked for, and `attach_memfd` checks that
+                        // there is one.
                         match unsafe { attach_memfd(buffer, size) } {
                             Ok(mapping) => {
                                 let fd = mapping.fd;
@@ -779,6 +782,10 @@ impl PipeWire {
                         return;
                     };
 
+                    // SAFETY: PipeWire passes `add_buffer` a live buffer, ours to fill in until we
+                    // return. The block count is checked before the blocks are
+                    // indexed, and each has a chunk. The descriptors stay open
+                    // in `dmabufs` until `remove_buffer`.
                     unsafe {
                         let spa_buffer = (*buffer).buffer;
 
@@ -848,6 +855,9 @@ impl PipeWire {
                         .rendering_buffers
                         .retain(|(buf, _)| buf.as_ptr() != buffer);
 
+                    // SAFETY: PipeWire passes `remove_buffer` a buffer that is live until we
+                    // return, and the block count is checked before the first
+                    // block is read.
                     unsafe {
                         let spa_buffer = (*buffer).buffer;
                         let spa_data = (*spa_buffer).datas;
@@ -1062,6 +1072,8 @@ impl Cast {
     }
 
     fn dequeue_available_buffer(&mut self) -> Option<NonNull<pw_buffer>> {
+        // SAFETY: the stream is alive, and null, for no free buffer, becomes `None`. Every caller
+        // gives the buffer back: it queues it, or it returns it unused.
         unsafe { NonNull::new(self.stream.dequeue_raw_buffer()) }
     }
 
@@ -1101,6 +1113,8 @@ impl Cast {
         let mut queued = false;
         for (buffer, _) in inner.rendering_buffers.drain(..first_in_progress_idx) {
             trace!("queueing completed buffer");
+            // SAFETY: the stream is alive, and the buffer is one we took from it: PipeWire says
+            // which it frees, and `remove_buffer` drops those from `rendering_buffers`.
             unsafe {
                 pw_stream_queue_buffer(self.stream.as_raw_ptr(), buffer.as_ptr());
             }
@@ -1113,6 +1127,11 @@ impl Cast {
         }
     }
 
+    /// Queue the buffer once the GPU is done with it.
+    ///
+    /// # Safety
+    ///
+    /// `pw_buffer` must be one that we took from this stream, and is not ours any more after this.
     unsafe fn queue_after_sync(&mut self, pw_buffer: NonNull<pw_buffer>, sync_point: SyncPoint) {
         let _span = tracy_client::span!("Cast::queue_after_sync");
 
@@ -1255,6 +1274,10 @@ impl Cast {
         let sink = *sink;
         let damage_tracker = damage_tracker.as_mut().unwrap();
 
+        // SAFETY: the buffer is ours from the dequeue above until it is queued or returned, and
+        // each path does one of these last. PipeWire gives it at least the one block that every
+        // sink asks for, with its chunk. A mapping in `memory_buffers` lives until
+        // `remove_buffer`, which runs on this thread and so not during this block.
         unsafe {
             let spa_buffer = (*buffer).buffer;
 
@@ -1274,7 +1297,7 @@ impl Cast {
                     return_unused_buffer(&self.stream, pw_buffer);
                     return false;
                 };
-                let (dst, dst_len, stride) = (mapping.ptr.as_ptr(), mapping.len, mapping.stride);
+                let (dst, dst_len, stride) = (mapping.ptr, mapping.len, mapping.stride);
                 let (size, scale, transform) = damage_tracker.mode().try_into().unwrap();
 
                 // Full frame, every time — see `render_and_copy_to_memory`. The damage tracker
@@ -1284,7 +1307,7 @@ impl Cast {
                     size,
                     scale,
                     transform,
-                    dst,
+                    NonNull::slice_from_raw_parts(dst, dst_len),
                     stride,
                     elements.iter().rev(),
                 );
@@ -1306,7 +1329,7 @@ impl Cast {
                                 "queueing memory buffer with seq={} fd={fd} pts={pts} \
                                  size={dst_len} stride={stride} digest={:016x}",
                                 self.sequence_counter,
-                                sample_digest(dst, dst_len),
+                                sample_digest(dst.as_ptr(), dst_len),
                             );
                         }
                         pw_stream_queue_buffer(self.stream.as_raw_ptr(), pw_buffer.as_ptr());
@@ -1363,6 +1386,10 @@ impl Cast {
         };
         let buffer = pw_buffer.as_ptr();
 
+        // SAFETY: the buffer is ours from the dequeue above until it is queued or returned, and
+        // each path does one of these last. PipeWire gives it at least the one block that every
+        // sink asks for, with its chunk. A mapping in `memory_buffers` lives until
+        // `remove_buffer`, which runs on this thread and so not during this block.
         unsafe {
             let spa_buffer = (*buffer).buffer;
 
@@ -1432,6 +1459,7 @@ impl CastState {
 fn pw_version_supports_cursor_metadata() -> bool {
     // This PipeWire version fixed a critical memory issue with cursor metadata:
     // https://gitlab.freedesktop.org/pipewire/pipewire/-/merge_requests/2538
+    // SAFETY: it compares numbers with the library's own version.
     unsafe { pw_check_library_version(1, 4, 8) }
 }
 
@@ -1558,12 +1586,10 @@ struct MemoryBuffer {
     stride: usize,
 }
 
-// The pointer is a private mmap handle used only from the PipeWire loop thread; it is never shared
-// and never aliased, so the raw pointer does not make the struct thread-unsafe on its own.
-unsafe impl Send for MemoryBuffer {}
-
 impl Drop for MemoryBuffer {
     fn drop(&mut self) {
+        // SAFETY: `ptr` and `len` are the mapping that `attach_memfd` made. This value alone owns
+        // it, and nothing keeps a pointer into it.
         unsafe {
             if libc::munmap(self.ptr.as_ptr().cast(), self.len) < 0 {
                 warn!(
@@ -1588,6 +1614,9 @@ unsafe fn attach_memfd(
     buffer: *mut pw_buffer,
     size: Size<u32, Physical>,
 ) -> anyhow::Result<MemoryBuffer> {
+    // SAFETY: the caller passes a live buffer, and its block count and type are checked before the
+    // block is used. The descriptor is new and ours, the file is `len` bytes long before it is
+    // mapped, and the mapping goes to the value returned.
     unsafe {
         let spa_buffer = (*buffer).buffer;
         ensure!((*spa_buffer).n_datas >= 1, "no data blocks in the buffer");
@@ -1820,6 +1849,11 @@ fn allocate_dmabuf(
     Ok(dmabuf)
 }
 
+/// Give back a buffer with nothing in it.
+///
+/// # Safety
+///
+/// `pw_buffer` must be one that we took from `stream`, and is not ours any more after this.
 unsafe fn return_unused_buffer(stream: &Stream, pw_buffer: NonNull<pw_buffer>) {
     // pw_stream_return_buffer() requires too new PipeWire (1.4.0). So, mark as
     // corrupted and queue.
@@ -1853,6 +1887,10 @@ const DMABUF_CHUNK_SIZE: u32 = 1;
 /// sentinel; when the memory sink landed it silently overwrote the real length that
 /// `dequeue_buffer_and_render` had just written, so every 10MB frame announced one valid byte and
 /// OBS kept showing its last good frame while our buffers were perfectly correct.
+///
+/// # Safety
+///
+/// `pw_buffer` must be one that we took from its stream and still hold.
 unsafe fn mark_buffer_as_good(pw_buffer: NonNull<pw_buffer>, sequence: &mut u64, chunk_size: u32) {
     let pw_buffer = pw_buffer.as_ptr();
     let spa_buffer = (*pw_buffer).buffer;
@@ -1891,6 +1929,10 @@ unsafe fn mark_buffer_as_good(pw_buffer: NonNull<pw_buffer>, sequence: &mut u64,
 ///
 /// Sampled with a prime stride (never aligning with a row) rather than hashed in full: it runs per
 /// frame on the compositor thread over ~10 MB, and only when the TRACE level is on.
+///
+/// # Safety
+///
+/// `ptr` must be valid for reads of `len` bytes.
 unsafe fn sample_digest(ptr: *const u8, len: usize) -> u64 {
     const STRIDE: usize = 4093;
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
@@ -1903,19 +1945,24 @@ unsafe fn sample_digest(ptr: *const u8, len: usize) -> u64 {
     hash
 }
 
+/// # Safety
+///
+/// `buffer` must be the live contents of a buffer that we hold.
 unsafe fn find_meta_header(buffer: *mut spa_buffer) -> Option<NonNull<spa_meta_header>> {
     let p = spa_buffer_find_meta_data(buffer, SPA_META_Header, size_of::<spa_meta_header>()).cast();
     NonNull::new(p)
 }
 
+/// # Safety
+///
+/// `spa_buffer` must be the live contents of a buffer that we hold.
 unsafe fn add_invisible_cursor(spa_buffer: *mut spa_buffer) {
+    // SAFETY: the caller passes a live buffer that is ours. The lookup returns null unless the
+    // metadata has all `CURSOR_META_SIZE` bytes, which hold the cursor, the bitmap header and the
+    // bitmap at the offsets used here. The header and the bitmap do not overlap.
     unsafe {
-        let cursor_meta_ptr: *mut spa_meta_cursor = spa_buffer_find_meta_data(
-            spa_buffer,
-            SPA_META_Cursor,
-            mem::size_of::<spa_meta_cursor>(),
-        )
-        .cast();
+        let cursor_meta_ptr: *mut spa_meta_cursor =
+            spa_buffer_find_meta_data(spa_buffer, SPA_META_Cursor, CURSOR_META_SIZE).cast();
         let Some(cursor_meta) = cursor_meta_ptr.as_mut() else {
             return;
         };
@@ -1955,19 +2002,21 @@ unsafe fn add_invisible_cursor(spa_buffer: *mut spa_buffer) {
     }
 }
 
+/// # Safety
+///
+/// `spa_buffer` must be the live contents of a buffer that we hold.
 unsafe fn add_cursor_metadata(
     renderer: &mut VulkanRenderer,
     spa_buffer: *mut spa_buffer,
     cursor_data: &CursorData<impl RenderElement<VulkanRenderer>>,
     redraw: bool,
 ) {
+    // SAFETY: the caller passes a live buffer that is ours. The lookup returns null unless the
+    // metadata has all `CURSOR_META_SIZE` bytes, which hold the cursor, the bitmap header and the
+    // bitmap at the offsets used here. The header and the bitmap do not overlap.
     unsafe {
-        let cursor_meta_ptr: *mut spa_meta_cursor = spa_buffer_find_meta_data(
-            spa_buffer,
-            SPA_META_Cursor,
-            mem::size_of::<spa_meta_cursor>(),
-        )
-        .cast();
+        let cursor_meta_ptr: *mut spa_meta_cursor =
+            spa_buffer_find_meta_data(spa_buffer, SPA_META_Cursor, CURSOR_META_SIZE).cast();
         let Some(cursor_meta) = cursor_meta_ptr.as_mut() else {
             return;
         };

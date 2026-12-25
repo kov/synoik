@@ -288,6 +288,8 @@ fn spawn(state: &mut State) {
         .stdout(Stdio::null())
         .stderr(Stdio::null());
 
+    // SAFETY: only system calls run between the fork and the exec: nothing there allocates or takes
+    // a lock that another thread may have held at the fork.
     unsafe { process.pre_exec(crate::utils::signals::unblock_all) };
 
     start_selection_bridge(state, display_name);
@@ -387,6 +389,9 @@ fn spawn_child(
         process.arg("-listenfd").arg(abstract_raw.to_string());
     }
 
+    // SAFETY: only system calls run between the fork and the exec: nothing there allocates or takes
+    // a lock that another thread may have held at the fork.
+    // The borrowed descriptors are open: we drop ours only after `spawn`.
     unsafe {
         process.pre_exec(move || {
             // We're about to exec xwl-s; perfect time to clear CLOEXEC on the file descriptors

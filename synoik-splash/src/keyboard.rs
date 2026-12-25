@@ -265,10 +265,13 @@ pub struct Keyboard {
 
 impl Keyboard {
     pub fn open(keymap: xkb::Keymap) -> io::Result<Self> {
-        // SAFETY: plain syscalls; each fd is owned at once.
+        // SAFETY: `epoll_create1` takes no pointers.
         let epoll = unsafe { cvt(libc::epoll_create1(libc::EPOLL_CLOEXEC)) }?;
+        // SAFETY: just created, and owned by nobody else.
         let epoll = unsafe { OwnedFd::from_raw_fd(epoll) };
+        // SAFETY: `inotify_init1` takes no pointers.
         let inotify = unsafe { cvt(libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC)) }?;
+        // SAFETY: just created, and owned by nobody else.
         let inotify = unsafe { OwnedFd::from_raw_fd(inotify) };
         let dir = CString::new(INPUT_DIR).expect("no NUL");
         // `IN_ATTRIB` too: udev creates the node first and opens its permissions up after.

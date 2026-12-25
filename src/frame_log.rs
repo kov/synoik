@@ -971,7 +971,7 @@ fn thread_cpu() -> Duration {
         tv_sec: 0,
         tv_nsec: 0,
     };
-    // Safe: `ts` is a valid, correctly-sized output for a clock the kernel always
+    // SAFETY: `ts` is a valid, correctly-sized output for a clock the kernel always
     // provides. A failure leaves it zeroed, which reads as "no CPU accrued" — the
     // conservative direction, since it can only *suppress* a CPU-stall report.
     unsafe {

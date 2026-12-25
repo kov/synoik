@@ -43,3 +43,6 @@ pango-ref = ["dep:cairo-rs", "dep:pango", "dep:pangocairo"]
 # Sans); on a runner with some fallback face they report its metrics as a bug. The root crate's
 # `reference-env` turns this on with it, so the fedora job enables both at once.
 reference-env = []
+
+[lints]
+workspace = true

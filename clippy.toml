@@ -10,7 +10,11 @@ ignore-interior-mutability = [
 # each carry an `#[allow]`: the wheel's own loop wakeup, the tty vblank throttle (a hardware-rate
 # correction, and it holds no `Synoik`), pipewire-audio's reconnect (that module is handed a loop
 # handle before `Synoik` exists), and the system compositor's outer, which has no `Synoik` at all.
+#
+# `localtime` and `gmtime` answer in one buffer that every thread shares.
 disallowed-methods = [
+    { path = "libc::localtime", reason = "every thread shares its buffer: crate::utils::local_time" },
+    { path = "libc::gmtime", reason = "every thread shares its buffer: libc::gmtime_r" },
     { path = "calloop::timer::Timer::from_duration", reason = "arm it on the compositor's clock: Synoik::timer_after" },
     { path = "calloop::timer::Timer::from_deadline", reason = "arm it on the compositor's clock: Synoik::timer_at" },
     { path = "calloop::timer::Timer::immediate", reason = "arm it on the compositor's clock: Synoik::timer_after(Duration::ZERO, ..)" },

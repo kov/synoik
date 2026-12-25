@@ -974,6 +974,7 @@ mod tests {
 
     impl Harness {
         fn new() -> Self {
+            // SAFETY: `getuid` always succeeds and touches no memory.
             Self::answering(unsafe { libc::getuid() })
         }
 
@@ -1031,6 +1032,7 @@ mod tests {
 
     #[test]
     fn answers_root_only() {
+        // SAFETY: `getuid` always succeeds and touches no memory.
         let other = unsafe { libc::getuid() } + 1;
         let mut h = Harness::answering(other);
         let mut client = h.connect();
@@ -1245,6 +1247,7 @@ mod tests {
         early.write_all(b"P\0").unwrap();
         drop(h);
 
+        // SAFETY: `getuid` always succeeds and touches no memory.
         let mut next = Server::new(unsafe { libc::getuid() });
         next.adopt(listener).unwrap();
         next.set_pid_file(path.clone());
@@ -1262,6 +1265,7 @@ mod tests {
 
     #[test]
     fn nothing_is_answered_before_the_bind() {
+        // SAFETY: `getuid` always succeeds and touches no memory.
         let mut server = Server::new(unsafe { libc::getuid() });
         assert!(server.listener_fd().is_none());
         assert!(server.accept().is_empty());

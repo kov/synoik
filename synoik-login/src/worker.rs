@@ -108,6 +108,8 @@ pub fn account(user: &str) -> anyhow::Result<Account> {
     if pw.is_null() {
         bail!("no such user: {user}");
     }
+    // SAFETY: called only on the strings of `pw`, which end in a NUL and stay until the next passwd
+    // call.
     let field =
         |p: *const libc::c_char| unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned();
     // SAFETY: non-null passwd entry.

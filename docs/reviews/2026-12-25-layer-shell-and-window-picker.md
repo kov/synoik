@@ -26,7 +26,7 @@
 | Tenets 3: Two exception entries do not match what their named test pins | mismatch, low | confirmed | Fixed in 6183edf5. |
 | Tenets 4: The sabotage sweep reports a timeout or any crash as RED | bug, low | confirmed | Fixed in 6183edf5. |
 | Tenets 5: The port documents still describe the old caption, a missing caption and the deleted layer-rule placement | mismatch, low | confirmed | Fixed in 6183edf5. |
-| Tenets 6: The rule that `unsafe` stays in named places names no places, and the exception covers only the Vulkan code | mismatch, low | confirmed | The documents are fixed in 6183edf5. Turning on `clippy::undocumented_unsafe_blocks` is a task of its own, which the owner asked for. |
+| Tenets 6: The rule that `unsafe` stays in named places names no places, and the exception covers only the Vulkan code | mismatch, low | confirmed | The documents are fixed in 6183edf5. Every block outside the Vulkan code gives its reason, and `clippy::undocumented_unsafe_blocks` holds that. |
 | Tenets 7: The new caption plate repeats helpers the toolkit already has | cleanup, low | partly | Fixed in 6183edf5. |
 
 Each fix to behaviour has a test that was seen to fail on the unfixed code, with these exceptions, which

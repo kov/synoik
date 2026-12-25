@@ -229,7 +229,10 @@ fn address_file_path() -> Option<PathBuf> {
         _ => PathBuf::from(std::env::var("HOME").ok()?).join(".config"),
     };
 
-    let (host, display) = host_and_display();
+    let (host, display) = host_and_display(
+        std::env::var("WAYLAND_DISPLAY").ok(),
+        std::env::var("DISPLAY").ok(),
+    );
     Some(
         config
             .join("ibus/bus")
@@ -248,14 +251,16 @@ fn address_file_path() -> Option<PathBuf> {
 ///
 /// The X form is `host:display.screen`; an empty host means a local socket, which libibus
 /// spells `unix`.
-fn host_and_display() -> (String, String) {
-    if let Ok(display) = std::env::var("WAYLAND_DISPLAY") {
+///
+/// `wayland` and `x11` are the two variables, passed in so that a test need not set them.
+fn host_and_display(wayland: Option<String>, x11: Option<String>) -> (String, String) {
+    if let Some(display) = wayland {
         if !display.is_empty() {
             return ("unix".to_owned(), display);
         }
     }
 
-    if let Ok(display) = std::env::var("DISPLAY") {
+    if let Some(display) = x11 {
         if !display.is_empty() {
             let (host, rest) = display.split_once(':').unwrap_or(("", display.as_str()));
             let host = if host.is_empty() { "unix" } else { host };
@@ -717,37 +722,9 @@ IBUS_DAEMON_PID=2880
             (Some(":0"), Some("wayland-1"), ("unix", "wayland-1")),
         ];
         for (display, wayland, (host, number)) in cases {
-            let got = with_display_env(display, wayland, host_and_display);
+            let got = host_and_display(wayland.map(String::from), display.map(String::from));
             assert_eq!(got, (host.to_owned(), number.to_owned()), "{display:?}");
         }
-    }
-
-    /// Run `f` with `DISPLAY`/`WAYLAND_DISPLAY` set as given. Env mutation in a parallel test
-    /// binary is a flake generator, so this is the *only* place either is touched and it is
-    /// serialized behind a mutex — see the `dump_dir_from` note in CLAUDE.md.
-    fn with_display_env<T>(
-        display: Option<&str>,
-        wayland: Option<&str>,
-        f: impl FnOnce() -> T,
-    ) -> T {
-        use std::sync::Mutex;
-        static LOCK: Mutex<()> = Mutex::new(());
-        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-
-        let old_display = std::env::var_os("DISPLAY");
-        let old_wayland = std::env::var_os("WAYLAND_DISPLAY");
-        let restore = |key: &str, value: Option<std::ffi::OsString>| match value {
-            // SAFETY: serialized by LOCK, and no other test touches these two.
-            Some(v) => unsafe { std::env::set_var(key, v) },
-            None => unsafe { std::env::remove_var(key) },
-        };
-
-        restore("DISPLAY", display.map(Into::into));
-        restore("WAYLAND_DISPLAY", wayland.map(Into::into));
-        let out = f();
-        restore("DISPLAY", old_display);
-        restore("WAYLAND_DISPLAY", old_wayland);
-        out
     }
 
     #[test]

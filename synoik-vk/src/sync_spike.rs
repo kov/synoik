@@ -705,11 +705,13 @@ fn eventfd_probe(
             let _ = syncobj::destroy(drm, obj);
             return (false, false);
         }
+        // SAFETY: `eventfd` takes no pointers.
         let efd = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
         if efd < 0 {
             let _ = syncobj::destroy(drm, obj);
             return (false, false);
         }
+        // SAFETY: just created, and owned by nobody else.
         let efd = unsafe { OwnedFd::from_raw_fd(efd) };
         let supported = syncobj::eventfd(drm, obj, 0, efd.as_fd(), false).is_ok();
         let fired = supported && poll_fd(efd.as_fd(), poll_ms(d)).unwrap_or(false);
@@ -757,6 +759,7 @@ fn export_pending(
     // Guard against the other emulation shape: a valid FD that is already signalled at export
     // (driver waited on the CPU). Such an FD can't exercise the pending-fence bridge, so treat it
     // as "no usable pending export" and let the stage record the emulated path.
+    // SAFETY: the export made this descriptor for us, and it is not the -1 stub.
     let owned = unsafe { OwnedFd::from_raw_fd(raw) };
     if sync_file_status(owned.as_fd()).ok() != Some(0) {
         finish_pending(gpu, fence);
@@ -779,6 +782,7 @@ fn probe_sync_file(raw: i32, d: Duration) -> (bool, Option<i32>, Option<String>,
     if raw < 0 {
         return (false, None, None, None);
     }
+    // SAFETY: the export made this descriptor for us, and it is not the -1 stub.
     let owned = unsafe { OwnedFd::from_raw_fd(raw) };
     let status = sync_file_status(owned.as_fd()).ok();
     let driver = sync_file_driver(owned.as_fd());
@@ -850,6 +854,7 @@ fn poll_fd(fd: BorrowedFd, timeout_ms: i32) -> io::Result<bool> {
         events: libc::POLLIN,
         revents: 0,
     };
+    // SAFETY: `pfd` is the one entry that the count gives, and is live for the call.
     let r = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
     if r < 0 {
         return Err(io::Error::last_os_error());
@@ -888,6 +893,8 @@ fn ioctl_file_info(fd: BorrowedFd, info: &mut SyncFileInfo) -> io::Result<()> {
         SYNC_FILE_INFO_NR,
         std::mem::size_of::<SyncFileInfo>(),
     );
+    // SAFETY: `info` is the kernel's `sync_file_info`, whose size the request encodes. Its
+    // `sync_fence_info` points at `num_fences` entries, or both are zero.
     let r = unsafe { libc::ioctl(fd.as_raw_fd(), req, info as *mut SyncFileInfo) };
     if r < 0 {
         return Err(io::Error::last_os_error());
@@ -898,6 +905,7 @@ fn ioctl_file_info(fd: BorrowedFd, info: &mut SyncFileInfo) -> io::Result<()> {
 /// `sync_file` status: 0 = active/unsignalled, 1 = signalled, <0 = error. A single call with
 /// `num_fences == 0` fills status without needing the per-fence buffer.
 fn sync_file_status(fd: BorrowedFd) -> io::Result<i32> {
+    // SAFETY: it is integers and byte arrays, so all zeroes is a valid one.
     let mut info: SyncFileInfo = unsafe { std::mem::zeroed() };
     ioctl_file_info(fd, &mut info)?;
     Ok(info.status)
@@ -905,12 +913,14 @@ fn sync_file_status(fd: BorrowedFd) -> io::Result<i32> {
 
 /// Per-fence `driver_name` (two-call: first learns the fence count, second fills the buffer).
 fn sync_file_driver(fd: BorrowedFd) -> Option<String> {
+    // SAFETY: it is integers and byte arrays, so all zeroes is a valid one.
     let mut info: SyncFileInfo = unsafe { std::mem::zeroed() };
     ioctl_file_info(fd, &mut info).ok()?;
     let n = info.num_fences;
     if n == 0 {
         return None;
     }
+    // SAFETY: it is integers and byte arrays, so all zeroes is a valid one.
     let mut fences: Vec<SyncFenceInfo> = vec![unsafe { std::mem::zeroed() }; n as usize];
     info.sync_fence_info = fences.as_mut_ptr() as u64;
     info.num_fences = n;
@@ -928,6 +938,7 @@ fn cstr_field(bytes: &[u8]) -> String {
 /// the ioctl is issued directly (drm-ffi's `ioctl` module is private). The request size is taken
 /// from the type so the encoding is robust to the struct's exact fields.
 fn import_sync_file(drm: BorrowedFd, syncobj_handle: u32, sync_file: BorrowedFd) -> io::Result<()> {
+    // SAFETY: it is integers and byte arrays, so all zeroes is a valid one.
     let mut args: drm_ffi::drm_syncobj_handle = unsafe { std::mem::zeroed() };
     args.handle = syncobj_handle;
     args.fd = sync_file.as_raw_fd();
@@ -937,6 +948,7 @@ fn import_sync_file(drm: BorrowedFd, syncobj_handle: u32, sync_file: BorrowedFd)
         SYNCOBJ_FD_TO_HANDLE_NR,
         std::mem::size_of::<drm_ffi::drm_syncobj_handle>(),
     );
+    // SAFETY: `args` is the struct whose size the request encodes, and is live for the call.
     let r = unsafe {
         libc::ioctl(
             drm.as_raw_fd(),
@@ -957,6 +969,7 @@ fn deadline_in(after: Duration) -> i64 {
         tv_sec: 0,
         tv_nsec: 0,
     };
+    // SAFETY: `ts` is live for the call, and is what it fills in.
     unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
     // On aarch64 Linux tv_sec (time_t) and tv_nsec (c_long) are both i64.
     let now = ts.tv_sec * 1_000_000_000 + ts.tv_nsec;

@@ -202,9 +202,10 @@ fn local_offset_secs(now_secs: i64) -> i32 {
 /// so no per-zone `localtime`/TZ swap is needed; `strftime`'s `%p` stays locale-correct.
 fn format_time_at_offset(now_secs: i64, off_secs: i32, is_24h: bool) -> String {
     let wall = now_secs + i64::from(off_secs);
-    // SAFETY: gmtime_r writes into the provided tm; no static buffer aliasing.
+    // SAFETY: `tm` is integers and a pointer that may be null, so all zeroes is a valid one.
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     let t = wall as libc::time_t;
+    // SAFETY: `t` and `tm` are live for the call, and it writes only to `tm`.
     unsafe {
         libc::gmtime_r(&t, &mut tm);
     }

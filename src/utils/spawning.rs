@@ -33,6 +33,7 @@ pub fn store_and_increase_nofile_rlimit() {
         rlim_cur: 0,
         rlim_max: 0,
     };
+    // SAFETY: `rlim` is live for the call, and is what it fills in.
     if unsafe { getrlimit(RLIMIT_NOFILE, &mut rlim) } != 0 {
         let err = io::Error::last_os_error();
         warn!("error getting nofile rlimit: {err:?}");
@@ -49,6 +50,7 @@ pub fn store_and_increase_nofile_rlimit() {
     );
     rlim.rlim_cur = rlim.rlim_max;
 
+    // SAFETY: `rlim` is live for the call.
     if unsafe { setrlimit(RLIMIT_NOFILE, &rlim) } != 0 {
         let err = io::Error::last_os_error();
         warn!("error setting nofile rlimit: {err:?}");
@@ -65,6 +67,7 @@ pub fn restore_nofile_rlimit() {
     }
 
     let rlim = rlimit { rlim_cur, rlim_max };
+    // SAFETY: `rlim` is live for the call.
     unsafe { setrlimit(RLIMIT_NOFILE, &rlim) };
 }
 
@@ -160,6 +163,8 @@ fn spawn_sync(
         process.env("DESKTOP_STARTUP_ID", token.as_str());
     }
 
+    // SAFETY: only system calls run between the fork and the exec: nothing there allocates or takes
+    // a lock that another thread may have held at the fork.
     unsafe { process.pre_exec(crate::utils::signals::unblock_all) };
 
     let Some(mut child) = do_spawn(command, process) else {
@@ -292,6 +297,11 @@ mod systemd {
             .ok()
             .unzip();
 
+        // SAFETY: only system calls run between the fork and the exec: nothing there allocates or
+        // takes a lock that another thread may have held at the fork.
+        // The child has its own copies of the descriptors, open because the parent drops its own
+        // only after `spawn`. Each is closed or owned once, and the child ends in an exec
+        // or `_exit`, so the `OwnedFd`s that it inherited are never dropped there.
         unsafe {
             // The fds will be duplicated after a fork and closed on exec or exit automatically. Get
             // the raw fd inside so that it's not closed any extra times.

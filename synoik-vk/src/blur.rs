@@ -674,6 +674,9 @@ impl BlurChain {
         })?;
 
         let mut pixels = vec![0u8; size as usize];
+        // SAFETY: `mem` is host-visible and coherent, holds at least `size` bytes and is not
+        // mapped, and `pixels` has `size` bytes. The submit was waited for, so the GPU is
+        // done with both handles.
         unsafe {
             let ptr = device
                 .map_memory(mem, 0, size, vk::MemoryMapFlags::empty())

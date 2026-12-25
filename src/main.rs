@@ -489,6 +489,8 @@ fn notify_fd() -> anyhow::Result<()> {
         Err(err) => return Err(err.into()),
     };
     env::remove_var("NOTIFY_FD");
+    // SAFETY: whoever set `NOTIFY_FD` opened the descriptor for us to own. The variable is removed,
+    // so it is taken once.
     let mut notif = unsafe { File::from_raw_fd(fd) };
     notif.write_all(b"READY=1\n")?;
     Ok(())
@@ -500,6 +502,9 @@ fn notify_fd() -> anyhow::Result<()> {
 fn set_default_max_buffer_size(display: &Display<State>, size: usize) {
     use std::ffi::c_void;
 
+    // SAFETY: the names end in a NUL. A symbol of this name has the type that wayland-server-core.h
+    // gives it, which is `func`'s, and `display` is alive for the call. The library stays
+    // loaded after `dlclose`, as wayland-rs holds it too.
     unsafe {
         // RTLD_NOLOAD ensures we only get a handle to the libwayland-server that wayland-rs has
         // already loaded into this process, rather than potentially pulling in a different copy.

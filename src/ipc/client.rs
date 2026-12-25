@@ -91,6 +91,7 @@ pub fn handle_msg(mut msg: Msg, json: bool) -> anyhow::Result<()> {
     };
 
     // Default SIGPIPE so that our prints don't panic on stdout closing.
+    // SAFETY: `SIG_DFL` installs no handler of ours that could run at a bad time.
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     }

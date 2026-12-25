@@ -224,6 +224,7 @@ impl VulkanScanoutBuffer {
         let pool_ci = ash::vk::CommandPoolCreateInfo::default()
             .queue_family_index(gpu.queue_family)
             .flags(ash::vk::CommandPoolCreateFlags::TRANSIENT);
+        // SAFETY: `pool_ci` names a queue family of this device.
         let pool = unsafe { device.create_command_pool(&pool_ci, None) }
             .context("scanout readback command pool")?;
 
@@ -231,8 +232,10 @@ impl VulkanScanoutBuffer {
             .size(size)
             .usage(ash::vk::BufferUsageFlags::TRANSFER_DST)
             .sharing_mode(ash::vk::SharingMode::EXCLUSIVE);
+        // SAFETY: `buf_ci` is a complete description of a buffer that one queue family uses.
         let buffer =
             unsafe { device.create_buffer(&buf_ci, None) }.context("scanout readback buffer")?;
+        // SAFETY: `buffer` is a live buffer of this device.
         let req = unsafe { device.get_buffer_memory_requirements(buffer) };
         let index = gpu.find_memory_type(
             req.memory_type_bits,
@@ -242,14 +245,20 @@ impl VulkanScanoutBuffer {
         let alloc = ash::vk::MemoryAllocateInfo::default()
             .allocation_size(req.size)
             .memory_type_index(index);
+        // SAFETY: `alloc` names a memory type of this device.
         let memory =
             unsafe { device.allocate_memory(&alloc, None) }.context("scanout readback memory")?;
+        // SAFETY: both are live and new, and `memory` has the size and the type that `buffer`
+        // requires.
         unsafe { device.bind_buffer_memory(buffer, memory, 0) }?;
 
         let image = inner.texture.image;
         let recorded = gpu.run_commands(
             pool,
             synoik_vk::stats::SubmitSite::Readback,
+            // SAFETY: `run_commands` passes a command buffer that is recording. `buffer` holds the
+            // whole image, which is in `TRANSFER_SRC_OPTIMAL` between frames, as the
+            // caller promises, and both outlive the submit, which is waited for.
             |cbuf| unsafe {
                 let region = ash::vk::BufferImageCopy::default()
                     .image_subresource(ash::vk::ImageSubresourceLayers {
@@ -284,11 +293,15 @@ impl VulkanScanoutBuffer {
                 );
             },
         );
+        // SAFETY: `run_commands` has waited, so nothing from the pool is still running.
         unsafe { device.destroy_command_pool(pool, None) };
         // Only now that the pool is back can the copy's result be trusted or its error reported.
         recorded?;
 
         let mut pixels = vec![0u8; size as usize];
+        // SAFETY: `memory` is host-visible and coherent, holds at least `size` bytes and is not
+        // mapped, and `pixels` has `size` bytes. The GPU is done with both handles, which
+        // are freed once, here.
         unsafe {
             let ptr = device
                 .map_memory(memory, 0, size, ash::vk::MemoryMapFlags::empty())

@@ -4,7 +4,7 @@
 // distributed under the GNU General Public License version 3 or later.
 // Modified for synoik in 2026.
 
-use std::ptr;
+use std::ptr::{self, NonNull};
 
 use anyhow::{ensure, Context as _};
 use smithay::backend::allocator::dmabuf::Dmabuf;
@@ -315,14 +315,14 @@ pub fn render_to_dmabuf(
 ///
 /// # Safety
 ///
-/// `dst` must be valid for writes of `dst_stride * size.h` bytes, and `dst_stride` must be at
-/// least `size.w * 4`. The caller is responsible for the destination outliving the call.
+/// `dst` must be valid for writes, all of its length, until this returns. That the picture fits in
+/// it is checked here.
 pub unsafe fn render_and_copy_to_memory<E>(
     renderer: &mut VulkanRenderer,
     size: Size<i32, Physical>,
     scale: Scale<f64>,
     transform: Transform,
-    dst: *mut u8,
+    dst: NonNull<[u8]>,
     dst_stride: usize,
     elements: impl Iterator<Item = E>,
 ) -> anyhow::Result<()>
@@ -336,6 +336,13 @@ where
         dst_stride >= row_bytes,
         "destination stride {dst_stride} is narrower than a {row_bytes}-byte row"
     );
+    ensure!(
+        dst.len() >= dst_stride * size.h as usize,
+        "destination of {} bytes is too short for {} rows of {dst_stride}",
+        dst.len(),
+        size.h
+    );
+    let dst = dst.cast::<u8>().as_ptr();
 
     // The destination wants `Xrgb8888` — BGRA byte order. That is also the renderer's own order
     // ([`NATIVE_FOURCC`]) since 2026-07-31, so the readback is a plain copy: no conversion blit.
@@ -352,6 +359,9 @@ where
         row_bytes * size.h as usize
     );
 
+    // SAFETY: `bytes` and `dst` are checked above to hold `size.h` rows, tightly packed and
+    // `dst_stride` apart, and the caller vouches for `dst`. `bytes` is the renderer's own mapping,
+    // so the two do not overlap.
     unsafe {
         let _span = tracy_client::span!("copy_nonoverlapping");
         if dst_stride == row_bytes {
@@ -393,13 +403,17 @@ pub fn render_to_shm(
             "invalid buffer format or size"
         );
 
+        let dst = NonNull::new(shm_buffer.cast()).context("null shm buffer")?;
+        let dst = NonNull::slice_from_raw_parts(dst, shm_len);
+
+        // SAFETY: smithay keeps the client's pool mapped, `shm_len` bytes of it, for this closure.
         unsafe {
             render_and_copy_to_memory(
                 renderer,
                 size,
                 scale,
                 transform,
-                shm_buffer.cast(),
+                dst,
                 buffer_data.stride as usize,
                 elements.iter().rev(),
             )

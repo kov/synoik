@@ -54,7 +54,6 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::CStr;
-use std::ptr::null_mut;
 
 use ordered_float::NotNan;
 use smithay::backend::renderer::element::Kind;
@@ -73,7 +72,7 @@ use crate::ui::notification_card::{self, CardCache, CardContent, CardGroup, Card
 use crate::ui::popover::PopoverAction;
 use crate::ui::theme_node::{Edges, ThemeNode};
 use crate::ui::widget::{self, Align, Dir, Painter, ShapedText, TextShaper, TextStyle};
-use crate::utils::to_physical_precise_round;
+use crate::utils::{local_time, to_physical_precise_round, unix_time};
 
 // Geometry, logical px. Derived from `_calendar.scss` and pinned against a mapped actor dump of
 // a live GNOME 50.3 date menu at the default font — see `calendar_matches_the_live_shell`.
@@ -2711,69 +2710,37 @@ fn format_time(secs: i64, is_24h: bool) -> String {
 
 /// `strftime` of a Unix timestamp in local time.
 fn strftime_secs(secs: i64, fmt: &CStr) -> String {
-    // SAFETY: localtime returns a pointer into a static buffer; read immediately.
-    unsafe {
-        let t = secs as libc::time_t;
-        let tm = libc::localtime(&t);
-        if tm.is_null() {
-            return String::new();
-        }
-        let mut buf = [0u8; 64];
-        let n = libc::strftime(
-            buf.as_mut_ptr() as *mut libc::c_char,
-            buf.len(),
-            fmt.as_ptr(),
-            tm,
-        );
-        String::from_utf8_lossy(&buf[..n]).into_owned()
-    }
+    let Some(tm) = local_time(secs) else {
+        return String::new();
+    };
+    let mut buf = [0u8; 64];
+    // SAFETY: `strftime` writes at most `buf.len()` bytes to `buf`, and `fmt` and `tm` are live.
+    let n = unsafe { libc::strftime(buf.as_mut_ptr().cast(), buf.len(), fmt.as_ptr(), &tm) };
+    String::from_utf8_lossy(&buf[..n]).into_owned()
 }
 
 fn year_of_secs(secs: i64) -> i32 {
-    // SAFETY: as above.
-    unsafe {
-        let t = secs as libc::time_t;
-        let tm = libc::localtime(&t);
-        if tm.is_null() {
-            return 1970;
-        }
-        (*tm).tm_year + 1900
-    }
+    local_time(secs).map_or(1970, |tm| tm.tm_year + 1900)
 }
 
 fn is_midnight_secs(secs: i64) -> bool {
-    // SAFETY: as above.
-    unsafe {
-        let t = secs as libc::time_t;
-        let tm = libc::localtime(&t);
-        if tm.is_null() {
-            return false;
-        }
-        let tm = &*tm;
-        tm.tm_hour == 0 && tm.tm_min == 0 && tm.tm_sec == 0
-    }
+    local_time(secs).is_some_and(|tm| tm.tm_hour == 0 && tm.tm_min == 0 && tm.tm_sec == 0)
 }
 
 /// The local calendar date (Y/M/D) a timestamp falls on. Paired with [`add_days`]
 /// this gives a DST-safe calendar-day step, matching JS `Date.setDate()`.
 fn ymd_of_secs(secs: i64) -> Ymd {
-    // SAFETY: localtime returns a pointer into a static buffer; read immediately.
-    unsafe {
-        let t = secs as libc::time_t;
-        let tm = libc::localtime(&t);
-        if tm.is_null() {
-            return Ymd {
-                year: 1970,
-                month: 1,
-                day: 1,
-            };
-        }
-        let tm = &*tm;
-        Ymd {
-            year: tm.tm_year + 1900,
-            month: (tm.tm_mon + 1) as u32,
-            day: tm.tm_mday as u32,
-        }
+    let Some(tm) = local_time(secs) else {
+        return Ymd {
+            year: 1970,
+            month: 1,
+            day: 1,
+        };
+    };
+    Ymd {
+        year: tm.tm_year + 1900,
+        month: (tm.tm_mon + 1) as u32,
+        day: tm.tm_mday as u32,
     }
 }
 
@@ -4131,24 +4098,7 @@ fn iso_week(date: Ymd) -> u32 {
 
 /// Today's local date.
 fn today() -> Ymd {
-    // SAFETY: localtime returns a pointer into a static buffer; read immediately.
-    unsafe {
-        let now = libc::time(null_mut());
-        let tm = libc::localtime(&now);
-        if tm.is_null() {
-            return Ymd {
-                year: 1970,
-                month: 1,
-                day: 1,
-            };
-        }
-        let tm = &*tm;
-        Ymd {
-            year: tm.tm_year + 1900,
-            month: (tm.tm_mon + 1) as u32,
-            day: tm.tm_mday as u32,
-        }
-    }
+    ymd_of_secs(unix_time())
 }
 
 /// Locale-aware `strftime` of a calendar date (no time-of-day fields needed).
@@ -5556,7 +5506,7 @@ run it with --features reference-env, as the fedora CI job does"
     fn events_title_relative_buckets() {
         // Relative to today() + now, the buckets are TZ-consistent (both sides
         // use the same local zone), so this is host-robust.
-        let now = unsafe { libc::time(null_mut()) } as i64;
+        let now = unix_time();
         let today = today();
         assert_eq!(events_title(today, now), "Today");
         assert_eq!(events_title(add_days(today, -1), now), "Yesterday");

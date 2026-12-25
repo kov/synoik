@@ -1707,7 +1707,9 @@ mod tests {
         use super::{launch_action, launch_default, DesktopAppInfo};
 
         // Same three the compositor blocks in `signals::block_early`.
+        // SAFETY: a `sigset_t` is integers, so all zeroes is a valid one.
         let mut blocked = unsafe { std::mem::zeroed::<libc::sigset_t>() };
+        // SAFETY: `blocked` is live, `sigemptyset` initialises it first, and the signals exist.
         unsafe {
             libc::sigemptyset(&mut blocked);
             libc::sigaddset(&mut blocked, libc::SIGTERM);
@@ -1776,6 +1778,7 @@ Actions=newwin;\n\n\
 
             // Not ours to wait for, so kill and move on rather than blocking on a `waitpid` that
             // would only return `ECHILD`.
+            // SAFETY: `kill` takes no pointers. `pid` is the app that this test just started.
             unsafe { libc::kill(pid, libc::SIGKILL) };
             u64::from_str_radix(&blk, 16).unwrap()
         };
@@ -1784,6 +1787,7 @@ Actions=newwin;\n\n\
         let by_action = child_mask(&|context| launch_action(&desktop, "newwin", context));
 
         let _ = std::fs::remove_file(&path);
+        // SAFETY: `blocked` is an initialised set, and null asks for no copy of the old one.
         unsafe { libc::pthread_sigmask(libc::SIG_UNBLOCK, &blocked, std::ptr::null_mut()) };
 
         for (blk, how) in [

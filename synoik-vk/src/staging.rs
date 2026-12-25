@@ -248,6 +248,7 @@ pub struct StagingChunk {
 // `&mut StagingReservation`, each to a range the pool claimed for it alone, so two writers never
 // touch the same bytes; a shared `Arc<StagingChunk>` otherwise only ever reads `buffer`.
 unsafe impl Send for StagingChunk {}
+// SAFETY: as for `Send`.
 unsafe impl Sync for StagingChunk {}
 
 impl StagingChunk {

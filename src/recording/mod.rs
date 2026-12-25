@@ -142,22 +142,16 @@ fn expand_template(template: &str, date: &str, time: &str) -> String {
 
 /// Local date (`YYYY-MM-DD`) and time (`HH-MM-SS`) via libc, matching gnome-shell's `%d`/`%t`.
 fn local_date_time() -> anyhow::Result<(String, String)> {
-    // SAFETY: localtime returns a pointer into a static buffer; read it before any other libc time
-    // call. strftime writes at most `buf.len()` bytes and returns the count (0 on overflow).
-    unsafe {
-        let t = libc::time(std::ptr::null_mut());
-        anyhow::ensure!(t != -1, "time() failed");
-        let tm = libc::localtime(&t);
-        anyhow::ensure!(!tm.is_null(), "localtime() failed");
-        let date = strftime(tm, c"%Y-%m-%d")?;
-        let time = strftime(tm, c"%H-%M-%S")?;
-        Ok((date, time))
-    }
+    let tm = crate::utils::local_time(crate::utils::unix_time()).context("no local time")?;
+    let date = strftime(&tm, c"%Y-%m-%d")?;
+    let time = strftime(&tm, c"%H-%M-%S")?;
+    Ok((date, time))
 }
 
-unsafe fn strftime(tm: *const libc::tm, fmt: &CStr) -> anyhow::Result<String> {
+fn strftime(tm: &libc::tm, fmt: &CStr) -> anyhow::Result<String> {
     let mut buf = [0u8; 64];
-    let n = libc::strftime(buf.as_mut_ptr().cast(), buf.len(), fmt.as_ptr(), tm);
+    // SAFETY: `strftime` writes at most `buf.len()` bytes to `buf`, and `fmt` and `tm` are live.
+    let n = unsafe { libc::strftime(buf.as_mut_ptr().cast(), buf.len(), fmt.as_ptr(), tm) };
     anyhow::ensure!(n != 0, "strftime failed");
     Ok(String::from_utf8_lossy(&buf[..n]).into_owned())
 }

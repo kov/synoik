@@ -1537,6 +1537,7 @@ fn send_add_buffer(conn: BorrowedFd<'_>, slot: &Slot) -> anyhow::Result<()> {
 fn connect(path: &Path) -> anyhow::Result<OwnedFd> {
     use std::os::unix::ffi::OsStrExt;
 
+    // SAFETY: `socket` takes no pointers.
     let raw = unsafe {
         libc::socket(
             libc::AF_UNIX,
@@ -1549,6 +1550,7 @@ fn connect(path: &Path) -> anyhow::Result<OwnedFd> {
     }
     // SAFETY: just created.
     let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+    // SAFETY: `sockaddr_un` is integers, so all zeroes is a valid one.
     let mut addr: libc::sockaddr_un = unsafe { mem::zeroed() };
     addr.sun_family = libc::AF_UNIX as _;
     let bytes = path.as_os_str().as_bytes();
@@ -1558,6 +1560,8 @@ fn connect(path: &Path) -> anyhow::Result<OwnedFd> {
     for (dst, src) in addr.sun_path.iter_mut().zip(bytes) {
         *dst = *src as _;
     }
+    // SAFETY: `addr` is live, and of the length given. It is zeroed and the path is shorter than
+    // `sun_path`, so the path ends in a NUL.
     let rv = unsafe {
         libc::connect(
             fd.as_raw_fd(),
@@ -1616,6 +1620,7 @@ fn handshake(fd: BorrowedFd<'_>) -> anyhow::Result<Welcomed> {
         events: libc::POLLIN,
         revents: 0,
     };
+    // SAFETY: `pfd` is the one entry that the count gives, and is live for the call.
     if unsafe { libc::poll(&mut pfd, 1, 5000) } <= 0 {
         bail!("no Welcome from the system compositor within 5 s");
     }

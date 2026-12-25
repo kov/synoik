@@ -437,6 +437,7 @@ impl Tty {
             .unwrap();
 
         let mut libinput = Libinput::new_with_udev(LibinputSessionInterface::from(session.clone()));
+        // SAFETY: the seat is assigned below, and until then libinput has no devices.
         unsafe { init_libinput_plugin_system(&libinput) };
         {
             let _span = tracy_client::span!("Libinput::udev_assign_seat");
@@ -4361,6 +4362,9 @@ fn monitor_spec_from_edid(info: &libdisplay_info::info::Info) -> Option<MonitorS
 /// This function must be called before libinput iterates through the devices, i.e. before
 /// libinput_udev_assign_seat() or the first call to libinput_path_add_device().
 unsafe fn init_libinput_plugin_system(libinput: &Libinput) {
+    // SAFETY: the caller has not let libinput go through its devices yet. The context is live, the
+    // declarations match `libinput.h` for the version that build.rs found, and libinput copies the
+    // path.
     #[cfg(have_libinput_plugin_system)]
     unsafe {
         use std::ffi::{c_char, c_int, CString};

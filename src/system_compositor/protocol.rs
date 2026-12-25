@@ -233,14 +233,20 @@ pub fn send<T: Serialize>(sock: BorrowedFd<'_>, msg: &T, fds: &[BorrowedFd<'_>])
         iov_base: bytes.as_ptr() as *mut libc::c_void,
         iov_len: bytes.len(),
     };
+    // SAFETY: `CMSG_SPACE` is arithmetic.
     let space = unsafe { libc::CMSG_SPACE((fds.len() * size_of::<RawFd>()) as u32) } as usize;
-    let mut cmsg = vec![0u8; space];
+    // Of `u64`, because the headers in it are read and written in place and must be aligned.
+    let mut cmsg = vec![0u64; space.div_ceil(size_of::<u64>())];
+    // SAFETY: `msghdr` is integers and pointers that may be null, so all zeroes is a valid one.
     let mut hdr: libc::msghdr = unsafe { std::mem::zeroed() };
     hdr.msg_iov = &mut iov;
     hdr.msg_iovlen = 1;
     if !fds.is_empty() {
         hdr.msg_control = cmsg.as_mut_ptr().cast();
         hdr.msg_controllen = space as _;
+        // SAFETY: `cmsg` is aligned for a header, zeroed, and sized by `CMSG_SPACE` for one header
+        // and `fds.len()` descriptors, which is all that is written. So `CMSG_FIRSTHDR` is
+        // not null.
         unsafe {
             let c = libc::CMSG_FIRSTHDR(&hdr);
             (*c).cmsg_level = libc::SOL_SOCKET;
@@ -254,6 +260,8 @@ pub fn send<T: Serialize>(sock: BorrowedFd<'_>, msg: &T, fds: &[BorrowedFd<'_>])
     }
 
     loop {
+        // SAFETY: `hdr` points at `iov` and `cmsg`, and `iov` at `bytes`. All three are live, with
+        // the lengths given, and the kernel only reads them.
         let n = unsafe { libc::sendmsg(sock.as_raw_fd(), &hdr, libc::MSG_NOSIGNAL) };
         if n >= 0 {
             return Ok(());
@@ -272,8 +280,11 @@ pub fn recv<T: for<'de> Deserialize<'de>>(sock: BorrowedFd<'_>) -> io::Result<Re
         iov_base: buf.as_mut_ptr().cast(),
         iov_len: buf.len(),
     };
+    // SAFETY: `CMSG_SPACE` is arithmetic.
     let space = unsafe { libc::CMSG_SPACE((MAX_FDS * size_of::<RawFd>()) as u32) } as usize;
-    let mut cmsg = vec![0u8; space];
+    // Of `u64`, because the headers in it are read and written in place and must be aligned.
+    let mut cmsg = vec![0u64; space.div_ceil(size_of::<u64>())];
+    // SAFETY: `msghdr` is integers and pointers that may be null, so all zeroes is a valid one.
     let mut hdr: libc::msghdr = unsafe { std::mem::zeroed() };
     hdr.msg_iov = &mut iov;
     hdr.msg_iovlen = 1;
@@ -281,6 +292,8 @@ pub fn recv<T: for<'de> Deserialize<'de>>(sock: BorrowedFd<'_>) -> io::Result<Re
     hdr.msg_controllen = space as _;
 
     let n = loop {
+        // SAFETY: `hdr` points at `iov` and `cmsg`, and `iov` at `buf`. All three are live and ours
+        // alone, and the kernel writes no more than the lengths given.
         let n = unsafe { libc::recvmsg(sock.as_raw_fd(), &mut hdr, libc::MSG_CMSG_CLOEXEC) };
         if n >= 0 {
             break n as usize;
@@ -297,6 +310,9 @@ pub fn recv<T: for<'de> Deserialize<'de>>(sock: BorrowedFd<'_>) -> io::Result<Re
     // Take ownership of every descriptor before anything can fail, so an error path cannot leak
     // one into this process for good.
     let mut fds = Vec::new();
+    // SAFETY: `recvmsg` succeeded, so `msg_controllen` bytes of `cmsg` hold whole control messages,
+    // and the `CMSG` macros stay within them. A `cmsg_len` that the kernel wrote covers its header,
+    // and each descriptor in it is new and ours alone.
     unsafe {
         let mut c = libc::CMSG_FIRSTHDR(&hdr);
         while !c.is_null() {
@@ -333,6 +349,7 @@ mod tests {
 
     fn pair() -> (OwnedFd, OwnedFd) {
         let mut fds = [0; 2];
+        // SAFETY: `fds` has room for the two descriptors that it writes.
         let rv = unsafe {
             libc::socketpair(
                 libc::AF_UNIX,
@@ -342,6 +359,7 @@ mod tests {
             )
         };
         assert_eq!(rv, 0, "socketpair: {}", io::Error::last_os_error());
+        // SAFETY: `socketpair` succeeded, so both are new and owned by nobody else.
         unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) }
     }
 

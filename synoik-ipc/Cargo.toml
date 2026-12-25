@@ -19,3 +19,6 @@ serde_json.workspace = true
 [features]
 clap = ["dep:clap"]
 json-schema = ["dep:schemars"]
+
+[lints]
+workspace = true

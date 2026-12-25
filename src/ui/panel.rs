@@ -36,7 +36,6 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::ptr::null_mut;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -62,7 +61,7 @@ use crate::status_notifier::ItemIcon;
 use crate::synoik_render_elements;
 use crate::system_status::{self, SystemStatus};
 use crate::ui::widget::{self, Painter, TextShaper, TextStyle};
-use crate::utils::{output_size, to_physical_precise_round};
+use crate::utils::{local_time, output_size, to_physical_precise_round, unix_time};
 
 /// Logical height of the panel: GNOME's `$panel_height: 2.2em` (`_panel.scss:10,16`).
 ///
@@ -894,7 +893,7 @@ impl Panel {
             })
             .collect();
         Self {
-            clock_text: format_clock(unsafe { libc::time(null_mut()) }, clock_format),
+            clock_text: format_clock(unix_time(), clock_format),
             clock_format,
             activities_checked: false,
             hovered: None,
@@ -1122,7 +1121,7 @@ impl Panel {
 
     /// Recompute the clock from the current wall-clock time.
     pub fn update_clock(&mut self) -> bool {
-        self.update_clock_at(unsafe { libc::time(null_mut()) })
+        self.update_clock_at(unix_time())
     }
 
     /// Adopt a clock label format (from a gsettings change). Reformats the label
@@ -2157,16 +2156,7 @@ impl Panel {
 /// Seconds until the next wall-clock minute boundary (1..=60), so the clock
 /// tick can align to when the displayed minute actually changes.
 pub fn secs_until_next_minute() -> u64 {
-    // SAFETY: read the static tm immediately and copy the one field out.
-    let sec = unsafe {
-        let now = libc::time(null_mut());
-        let tm = libc::localtime(&now);
-        if tm.is_null() {
-            0
-        } else {
-            (*tm).tm_sec
-        }
-    };
+    let sec = local_time(unix_time()).map_or(0, |tm| tm.tm_sec);
     (60 - i64::from(sec)).clamp(1, 60) as u64
 }
 
@@ -2213,26 +2203,14 @@ fn format_clock(now: libc::time_t, fmt: ClockFormat) -> String {
 /// `Shell.util_translate_time_string` (`unlockDialog.js:411-415`) — same mechanism, different
 /// format, so the unsafe block lives in one place.
 pub(crate) fn strftime_local(now: libc::time_t, format: &str) -> String {
-    // SAFETY: localtime returns a pointer into a static buffer; we pass it
-    // straight to strftime before any other libc time call touches it.
-    unsafe {
-        let tm = libc::localtime(&now);
-        if tm.is_null() {
-            return String::new();
-        }
-        let Ok(format) = std::ffi::CString::new(format) else {
-            return String::new();
-        };
-        let mut buf = [0u8; 128];
-        let n = libc::strftime(
-            buf.as_mut_ptr() as *mut libc::c_char,
-            buf.len(),
-            format.as_ptr(),
-            tm,
-        );
-        // strftime returns 0 on overflow (never for these short labels).
-        String::from_utf8_lossy(&buf[..n]).trim().to_string()
-    }
+    let (Some(tm), Ok(format)) = (local_time(now), std::ffi::CString::new(format)) else {
+        return String::new();
+    };
+    let mut buf = [0u8; 128];
+    // SAFETY: `strftime` writes at most `buf.len()` bytes to `buf`, and `format` and `tm` are live.
+    let n = unsafe { libc::strftime(buf.as_mut_ptr().cast(), buf.len(), format.as_ptr(), &tm) };
+    // strftime returns 0 on overflow (never for these short labels).
+    String::from_utf8_lossy(&buf[..n]).trim().to_string()
 }
 
 /// Interpolate `a`→`b` by `t` (gnome-shell's `Util.lerp`).

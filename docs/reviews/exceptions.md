@@ -82,6 +82,7 @@ answer, and a standing question for the next review. What is merely unfinished i
 
 - **Seven calloop timers are not on the compositor's clock.** Each has an `#[allow]`;
   `clippy.toml` gives the reasons and refuses the rest. *Pinned by* the clippy gate.
-- **Most `unsafe` blocks have no reason written.** In `synoik-vk` and the Vulkan renderer they are calls
-  into `ash`, whose contract is the specification's; the validation layer is the checker. Elsewhere they
-  are mostly system calls, and nothing checks them. *No test* holds the reasons.
+- **Vulkan calls have no reason written.** The contract of a call into `ash` is the specification, and the
+  validation layer is the checker. In `synoik-vk` and `src/render_helpers/vulkan/` an `#![allow]` says so.
+  A block there that does anything else (a system call, a copy, a descriptor taken over) does give its
+  reason, but only a reader checks that. *Pinned by* the clippy gate everywhere else.

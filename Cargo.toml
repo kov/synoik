@@ -18,6 +18,11 @@ edition = "2021"
 # resolved — keep this honest, the `msrv` CI job builds against exactly this number.
 rust-version = "1.92"
 
+[workspace.lints.clippy]
+# Each `unsafe` block says which invariant holds and who upholds it (`docs/disciplines.md`). The Vulkan
+# code has an `allow`, whose reason is where it is.
+undocumented_unsafe_blocks = "warn"
+
 [workspace.dependencies]
 anyhow = "1.0.102"
 bitflags = "2.11.1"
@@ -211,9 +216,8 @@ dinit = []
 # turns the feature on once, for the workspace.
 reference-env = ["synoik-vk/reference-env"]
 
-[lints.clippy]
-new_without_default = "allow"
-collapsible_match = "allow"
+[lints]
+workspace = true
 
 [profile.release]
 # Full DWARF (was "line-tables-only") so a release binary is debuggable — locals in

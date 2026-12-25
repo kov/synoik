@@ -10,6 +10,12 @@
 //!
 //! Usage: xproc_scanout_send <socket> <width> <height> <secs>
 
+#![allow(
+    clippy::undocumented_unsafe_blocks,
+    reason = "these are Vulkan calls, whose contract is the specification and whose checker is the \
+              validation layer; a block that does anything else says why it is sound"
+)]
+
 use std::io::IoSlice;
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
@@ -93,12 +99,19 @@ fn clear(
 
 fn send_fd(sock: &UnixStream, fd: i32, header: &[u8]) -> Result<()> {
     let iov = [IoSlice::new(header)];
-    let mut cmsg = vec![0u8; unsafe { libc::CMSG_SPACE(4) } as usize];
+    // SAFETY: `CMSG_SPACE` is arithmetic.
+    let space = unsafe { libc::CMSG_SPACE(4) } as usize;
+    // Of `u64`, because the headers in it are read and written in place and must be aligned.
+    let mut cmsg = vec![0u64; space.div_ceil(size_of::<u64>())];
+    // SAFETY: `msghdr` is integers and pointers that may be null, so all zeroes is a valid one.
     let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
     msg.msg_iov = iov.as_ptr() as *mut libc::iovec;
     msg.msg_iovlen = 1;
     msg.msg_control = cmsg.as_mut_ptr().cast();
-    msg.msg_controllen = cmsg.len();
+    msg.msg_controllen = space;
+    // SAFETY: `cmsg` is aligned, zeroed, and sized by `CMSG_SPACE` for one header and one
+    // descriptor, so `CMSG_FIRSTHDR` is not null. `msg` points at `iov` and `cmsg`, which are
+    // live for the call.
     unsafe {
         let c = libc::CMSG_FIRSTHDR(&msg);
         (*c).cmsg_level = libc::SOL_SOCKET;

@@ -12849,6 +12849,7 @@ pub fn apply_libinput_settings(config: &synoik_config::Input, device: &mut input
     // This is how Mutter tells apart mice.
     let mut is_trackball = false;
     let mut is_trackpoint = false;
+    // SAFETY: libinput made its own udev context, and the device is used here only with that one.
     if let Some(udev_device) = unsafe { device.udev_device() } {
         if udev_device.property_value("ID_INPUT_TRACKBALL").is_some() {
             is_trackball = true;

@@ -15,8 +15,9 @@ code; this file is what a [design review](reviews/README.md) checks beside them.
   never takes the session down or reads what it was not given: its input is checked and refused by
   name. An `assert!` is for a mistake of ours.
 - **`unsafe` stays at the edges**: Vulkan (`synoik-vk`, `src/render_helpers/vulkan/`), DRM and dmabuf,
-  PipeWire, PAM, and system calls that have no safe wrapper. A new block says which invariant holds and
-  who upholds it.
+  PipeWire, PAM, and system calls that have no safe wrapper. Each block says which invariant holds and
+  who upholds it, in a `SAFETY:` comment; clippy refuses one without. The Vulkan code is the exception
+  (`docs/reviews/exceptions.md`).
 - **After a round of fixes, review the fixes.** Each one is a new design.
 
 ## Testing

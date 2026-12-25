@@ -429,6 +429,8 @@ fn close_inherited_framebuffers(fd: BorrowedFd<'_>) {
             fb_id: u32::from(fb),
             pad: 0,
         };
+        // SAFETY: `arg` is the kernel's `drm_mode_closefb`, whose size the request encodes, and is
+        // live for the call.
         if unsafe { libc::ioctl(fd.as_raw_fd(), DRM_IOCTL_MODE_CLOSEFB, &raw mut arg) } < 0 {
             warn!(
                 "closing inherited framebuffer {fb:?}: {}",
@@ -451,6 +453,7 @@ fn listen(path: &Path) -> anyhow::Result<OwnedFd> {
     use std::os::unix::ffi::OsStrExt;
 
     let _ = std::fs::remove_file(path);
+    // SAFETY: `socket` takes no pointers.
     let fd = unsafe {
         libc::socket(
             libc::AF_UNIX,
@@ -464,6 +467,7 @@ fn listen(path: &Path) -> anyhow::Result<OwnedFd> {
     // SAFETY: just created, owned by nobody else.
     let fd = unsafe { OwnedFd::from_raw_fd(fd) };
 
+    // SAFETY: `sockaddr_un` is integers, so all zeroes is a valid one.
     let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
     addr.sun_family = libc::AF_UNIX as _;
     let bytes = path.as_os_str().as_bytes();
@@ -473,6 +477,8 @@ fn listen(path: &Path) -> anyhow::Result<OwnedFd> {
     for (dst, src) in addr.sun_path.iter_mut().zip(bytes) {
         *dst = *src as _;
     }
+    // SAFETY: `addr` is live, and of the length given. It is zeroed and the path is shorter than
+    // `sun_path`, so the path ends in a NUL.
     let rv = unsafe {
         libc::bind(
             fd.as_raw_fd(),
@@ -487,6 +493,7 @@ fn listen(path: &Path) -> anyhow::Result<OwnedFd> {
     // (`peer_may_attach`), which a mode bit cannot express.
     std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o666))
         .with_context(|| format!("chmod {}", path.display()))?;
+    // SAFETY: `listen` takes no pointers.
     if unsafe { libc::listen(fd.as_raw_fd(), 4) } < 0 {
         return Err(io::Error::last_os_error()).context("listen");
     }
@@ -1332,6 +1339,7 @@ impl Outer {
     }
 
     fn accept(&mut self, listener: BorrowedFd<'_>) {
+        // SAFETY: null pointers ask for no peer address.
         let raw = unsafe {
             libc::accept4(
                 listener.as_raw_fd(),
@@ -3126,6 +3134,8 @@ fn virtio_resource(drm_fd: &DrmDeviceFd, fb: framebuffer::Handle) -> Option<u32>
         size: 0,
         blob_mem: 0,
     };
+    // SAFETY: `arg` is the kernel's `drm_virtgpu_resource_info`, whose size the request encodes,
+    // and is live for the call. On another driver the request fails.
     let ok = unsafe {
         libc::ioctl(
             drm_fd.as_raw_fd(),
@@ -3276,6 +3286,7 @@ fn fence_signalled(fd: BorrowedFd<'_>) -> bool {
         events: libc::POLLIN,
         revents: 0,
     };
+    // SAFETY: `pfd` is the one entry that the count gives, and is live for the call.
     unsafe { libc::poll(&mut pfd, 1, 0) > 0 }
 }
 
@@ -3352,6 +3363,7 @@ fn read_seat_active(seat: &str) -> Option<String> {
 /// An inotify watch on logind's seat state, the mechanism `sd_login_monitor` uses: logind
 /// rewrites `/run/systemd/seats/<seat>` by rename on every change of the active session.
 fn watch_seats() -> anyhow::Result<OwnedFd> {
+    // SAFETY: `inotify_init1` takes no pointers.
     let raw = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
     if raw < 0 {
         return Err(io::Error::last_os_error()).context("inotify_init1");
@@ -3360,6 +3372,7 @@ fn watch_seats() -> anyhow::Result<OwnedFd> {
     let fd = unsafe { OwnedFd::from_raw_fd(raw) };
     let path = c"/run/systemd/seats";
     let mask = libc::IN_MOVED_TO | libc::IN_CLOSE_WRITE | libc::IN_CREATE | libc::IN_DELETE;
+    // SAFETY: `path` ends in a NUL and is live for the call.
     if unsafe { libc::inotify_add_watch(fd.as_raw_fd(), path.as_ptr(), mask) } < 0 {
         return Err(io::Error::last_os_error()).context("watching /run/systemd/seats");
     }
@@ -3368,6 +3381,7 @@ fn watch_seats() -> anyhow::Result<OwnedFd> {
 
 fn drain_inotify(fd: BorrowedFd<'_>) {
     let mut buf = [0u8; 4096];
+    // SAFETY: `read` writes at most `buf.len()` bytes to `buf`.
     while unsafe { libc::read(fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) } > 0 {}
 }
 

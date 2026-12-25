@@ -4,6 +4,8 @@
 // distributed under the GNU General Public License version 3 or later.
 // Modified for synoik in 2026.
 
+#![allow(clippy::new_without_default, clippy::collapsible_match)]
+
 #[macro_use]
 extern crate tracing;
 

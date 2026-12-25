@@ -17,6 +17,12 @@
 //! [`synoik_vk`] workspace library; this module is only the Smithay-trait glue, templated
 //! method-for-method on Smithay's `PixmanRenderer`.
 
+#![allow(
+    clippy::undocumented_unsafe_blocks,
+    reason = "these are Vulkan calls, whose contract is the specification and whose checker is the \
+              validation layer; a block that does anything else says why it is sound"
+)]
+
 mod backdrop_blur;
 mod blur_chain;
 mod custom;

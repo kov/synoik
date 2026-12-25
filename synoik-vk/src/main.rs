@@ -23,6 +23,12 @@
 //! blending, descriptor sets / samplers, ping-pong blur, glyph atlas) on Venus and lavapipe,
 //! headless.
 
+#![allow(
+    clippy::undocumented_unsafe_blocks,
+    reason = "these are Vulkan calls, whose contract is the specification and whose checker is the \
+              validation layer; a block that does anything else says why it is sound"
+)]
+
 #[cfg(feature = "pango-ref")]
 mod pango_ref;
 

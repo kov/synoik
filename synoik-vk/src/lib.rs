@@ -18,6 +18,12 @@
 //! SPIR-V for the pipelines is compiled at build time (`build.rs`) and `include_bytes!`'d by the
 //! modules that need it, so both the library and the binary target share one shader build.
 
+#![allow(
+    clippy::undocumented_unsafe_blocks,
+    reason = "these are Vulkan calls, whose contract is the specification and whose checker is the \
+              validation layer; a block that does anything else says why it is sound"
+)]
+
 pub mod blur;
 pub mod colr;
 pub mod devmem;

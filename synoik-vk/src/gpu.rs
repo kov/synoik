@@ -272,6 +272,8 @@ impl Gpu {
         // Held until the device and all its extension tables exist. See `DEVICE_LIFECYCLE`.
         let _lifecycle = device_lifecycle_lock();
 
+        // SAFETY: the library loaded is the system's Vulkan loader, whose initialisers are sound to
+        // run.
         let entry =
             unsafe { ash::Entry::load() }.context("loading the Vulkan loader (libvulkan)")?;
 
@@ -721,6 +723,7 @@ impl Gpu {
         let mut fd_props = vk::MemoryFdPropertiesKHR::default();
         // The query borrows the fd; it does NOT consume it (unlike the import that follows), so
         // pass a plain borrow — duping here would leak one fd per call, and this runs per bind.
+        // SAFETY: `fd` is open for the call, which borrows it.
         unsafe {
             ext_fd.get_memory_fd_properties(
                 vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT,
@@ -829,6 +832,7 @@ impl Gpu {
         if raw < 0 {
             return Err(anyhow!("fence export returned an already-signalled stub"));
         }
+        // SAFETY: the export made a new descriptor, which is ours, and it is not the -1 stub.
         Ok(unsafe { OwnedFd::from_raw_fd(raw) })
     }
 

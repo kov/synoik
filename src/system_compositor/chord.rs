@@ -60,6 +60,7 @@ pub(super) fn watch<D: 'static>(
         on_chord,
     }));
 
+    // SAFETY: `inotify_init1` takes no pointers.
     let raw = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
     if raw < 0 {
         return Err(io::Error::last_os_error()).context("inotify_init1");
@@ -69,6 +70,7 @@ pub(super) fn watch<D: 'static>(
     let dir = CString::new(INPUT_DIR).expect("no NUL");
     // `IN_ATTRIB` too: udev creates the node first and opens its permissions up after.
     let mask = libc::IN_CREATE | libc::IN_ATTRIB;
+    // SAFETY: `dir` ends in a NUL and is live for the call.
     if unsafe { libc::inotify_add_watch(inotify.as_raw_fd(), dir.as_ptr(), mask) } < 0 {
         return Err(io::Error::last_os_error()).with_context(|| format!("watching {INPUT_DIR}"));
     }
@@ -117,6 +119,8 @@ impl<D: 'static> Devices<D> {
         let Ok(cpath) = CString::new(path.as_os_str().as_bytes()) else {
             return;
         };
+        // SAFETY: `cpath` ends in a NUL and is live for the call. No `O_CREAT`, so there is no mode
+        // to pass.
         let raw = unsafe {
             libc::open(
                 cpath.as_ptr(),
@@ -177,6 +181,8 @@ impl<D: 'static> Devices<D> {
         }; 64];
         let size = std::mem::size_of::<libc::input_event>();
         loop {
+            // SAFETY: `read` writes at most the size of `events` to it, and an `input_event` is
+            // integers, so any bytes make one.
             let n = unsafe {
                 libc::read(
                     fd.as_raw_fd(),
@@ -245,6 +251,7 @@ fn read_inotify_names(fd: BorrowedFd<'_>) -> Vec<std::ffi::OsString> {
     let mut names = Vec::new();
     let mut buf = [0u8; 4096];
     loop {
+        // SAFETY: `read` writes at most `buf.len()` bytes to `buf`.
         let n = unsafe { libc::read(fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
         if n <= 0 {
             return names;

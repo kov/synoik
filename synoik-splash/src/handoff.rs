@@ -116,13 +116,15 @@ pub fn send_fds(socket: BorrowedFd<'_>, fds: &[(&str, BorrowedFd<'_>)]) -> io::R
     };
     let payload = std::mem::size_of_val(raw.as_slice()) as u32;
     // SAFETY: CMSG_SPACE is arithmetic.
-    let mut control = vec![0u8; unsafe { libc::CMSG_SPACE(payload) } as usize];
+    let space = unsafe { libc::CMSG_SPACE(payload) } as usize;
+    // Of `u64`, because the headers in it are read and written in place and must be aligned.
+    let mut control = vec![0u64; space.div_ceil(size_of::<u64>())];
     // SAFETY: an all-zero msghdr is valid; the pointers set below outlive the call.
     let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
     msg.msg_iov = &raw mut iov;
     msg.msg_iovlen = 1;
     msg.msg_control = control.as_mut_ptr().cast();
-    msg.msg_controllen = control.len() as _;
+    msg.msg_controllen = space as _;
     // SAFETY: `control` has room for one header and `raw`, as CMSG_SPACE sized it.
     unsafe {
         let cmsg = libc::CMSG_FIRSTHDR(&raw const msg);
@@ -154,13 +156,15 @@ pub fn receive_fds(socket: BorrowedFd<'_>) -> io::Result<Vec<(String, OwnedFd)>>
     };
     let payload = (MAX_FDS * std::mem::size_of::<i32>()) as u32;
     // SAFETY: CMSG_SPACE is arithmetic.
-    let mut control = vec![0u8; unsafe { libc::CMSG_SPACE(payload) } as usize];
+    let space = unsafe { libc::CMSG_SPACE(payload) } as usize;
+    // Of `u64`, because the headers in it are read and written in place and must be aligned.
+    let mut control = vec![0u64; space.div_ceil(size_of::<u64>())];
     // SAFETY: an all-zero msghdr is valid; the pointers set below outlive the call.
     let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
     msg.msg_iov = &raw mut iov;
     msg.msg_iovlen = 1;
     msg.msg_control = control.as_mut_ptr().cast();
-    msg.msg_controllen = control.len() as _;
+    msg.msg_controllen = space as _;
     // SAFETY: the msghdr built above.
     let n = unsafe {
         libc::recvmsg(
@@ -288,6 +292,7 @@ mod tests {
         use std::os::unix::net::UnixStream;
 
         let (a, b) = UnixStream::pair().unwrap();
+        // SAFETY: `getuid` always succeeds and touches no memory.
         assert_eq!(peer_uid(a.as_fd()).unwrap(), unsafe { libc::getuid() });
         let memfd = State {
             splash: Splash::default(),
@@ -298,7 +303,9 @@ mod tests {
         .unwrap();
         let (pipe_r, pipe_w) = {
             let mut fds = [0; 2];
+            // SAFETY: `fds` has room for the two descriptors that it writes.
             assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+            // SAFETY: `pipe` succeeded, so both are new and owned by nobody else.
             unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) }
         };
         send_fds(

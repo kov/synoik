@@ -296,6 +296,32 @@ pub fn with_label(path: &Path, label: &str) -> PathBuf {
     path.with_file_name(name)
 }
 
+/// The local calendar time of a Unix timestamp, or `None` for one no year can hold.
+///
+/// `localtime_r` and never `localtime`, which answers in one buffer that every thread shares:
+/// `clippy.toml` refuses it. Unlike `localtime` it need not notice that the time zone changed, so
+/// `tzset` is called first.
+pub fn local_time(time: libc::time_t) -> Option<libc::tm> {
+    extern "C" {
+        fn tzset();
+    }
+
+    // SAFETY: `tm` is integers and a pointer that may be null, so all zeroes is a valid one.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    // SAFETY: `tzset` takes nothing and locks for itself. `time` and `tm` are live for the call.
+    let result = unsafe {
+        tzset();
+        libc::localtime_r(&time, &mut tm)
+    };
+    (!result.is_null()).then_some(tm)
+}
+
+/// The current Unix time in seconds.
+pub fn unix_time() -> libc::time_t {
+    // SAFETY: a null pointer asks for the time as the return value alone.
+    unsafe { libc::time(null_mut()) }
+}
+
 pub fn make_screenshot_path(config: &Config) -> anyhow::Result<Option<PathBuf>> {
     let Some(path) = &config.screenshot_path.0 else {
         return Ok(None);
@@ -304,19 +330,13 @@ pub fn make_screenshot_path(config: &Config) -> anyhow::Result<Option<PathBuf>> 
     let format = CString::new(path.clone()).context("path must not contain nul bytes")?;
 
     let mut buf = [0u8; 2048];
-    let mut path;
-    unsafe {
-        let time = libc::time(null_mut());
-        ensure!(time != -1, "error in time()");
+    let tm = local_time(unix_time()).context("no local time")?;
+    // SAFETY: `strftime` writes at most `buf.len()` bytes to `buf`. `format` ends in a NUL, and
+    // both it and `tm` are live for the call.
+    let rv = unsafe { libc::strftime(buf.as_mut_ptr().cast(), buf.len(), format.as_ptr(), &tm) };
+    ensure!(rv != 0, "error formatting time");
 
-        let tm = libc::localtime(&time);
-        ensure!(!tm.is_null(), "error in localtime()");
-
-        let rv = libc::strftime(buf.as_mut_ptr().cast(), buf.len(), format.as_ptr(), tm);
-        ensure!(rv != 0, "error formatting time");
-
-        path = PathBuf::from(OsStr::from_bytes(&buf[..rv]));
-    }
+    let mut path = PathBuf::from(OsStr::from_bytes(&buf[..rv]));
 
     if let Some(expanded) = expand_home(&path).context("error expanding ~")? {
         path = expanded;
@@ -729,6 +749,7 @@ pub struct PasswdEntry {
 pub fn passwd_entry_by_name(name: &str) -> Option<PasswdEntry> {
     let name = CString::new(name).ok()?;
     let mut buf = [0 as libc::c_char; 4096];
+    // SAFETY: `passwd` is integers and pointers that may be null, so all zeroes is a valid one.
     let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
     let mut result: *mut libc::passwd = null_mut();
 
@@ -760,6 +781,7 @@ pub fn passwd_entry(uid: u32) -> Option<PasswdEntry> {
     // record needs more, and we treat that as "no answer" rather than growing: a passwd entry
     // that large is malformed, not merely long.
     let mut buf = [0 as libc::c_char; 4096];
+    // SAFETY: `passwd` is integers and pointers that may be null, so all zeroes is a valid one.
     let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
     let mut result: *mut libc::passwd = null_mut();
 
@@ -845,6 +867,16 @@ mod tests {
     use insta::assert_snapshot;
 
     use super::*;
+
+    #[test]
+    fn local_time_is_the_zones_view_of_the_same_moment() {
+        let now = unix_time();
+        let mut tm = local_time(now).unwrap();
+        let offset = tm.tm_gmtoff;
+        // SAFETY: `tm` is live for the call.
+        assert_eq!(unsafe { libc::timegm(&mut tm) } - offset, now);
+        assert!(local_time(libc::time_t::MAX).is_none());
+    }
 
     #[test]
     fn a_blit_places_and_scales_an_image() {
