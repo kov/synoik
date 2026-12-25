@@ -123,6 +123,15 @@ SABOTAGES = [
         'tests::layer_shell::the_peeked_strip_takes_the_pointer_from_a_desktop_menu',
     ),
     (
+        'a game keeps the pointer locked under a prompt',
+        'src/synoik.rs',
+        """        self.keyboard_focus.surface() == Some(&self.find_root_shell_surface(surface))
+""",
+        """        self.find_root_shell_surface(surface).is_alive()
+""",
+        'tests::layer_shell::a_prompt_frees_the_pointer_from_the_game_beneath',
+    ),
+    (
         'a preview closes under the launcher over it',
         'src/input/mod.rs',
         """        if self.synoik.is_sticky_obscured_under(output, pos) {

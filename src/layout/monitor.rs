@@ -3163,8 +3163,8 @@ impl<W: LayoutElement> Monitor<W> {
         if self.options.layout.windowing_mode != WindowingMode::Floating {
             return None;
         }
-        // A fullscreen window takes a render branch with no thumbnails group in it
-        // (`docs/fork/workspace-peek.md` §8), so a peek has nowhere to draw here. Refusing it at
+        // The order over a fullscreen window has no strip in it (`crate::stacking`,
+        // `docs/fork/workspace-peek.md` §8), so a peek has nowhere to draw here. Refusing it at
         // the strip's one funnel is what keeps that honest: nothing is drawn, nothing is hit, and
         // no drop lands. The dock is held back to match, so a peek over a fullscreen window
         // presents nothing at all rather than the dash on its own.

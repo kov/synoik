@@ -24,6 +24,10 @@ use smithay::reexports::wayland_protocols::ext::background_effect::v1::client::e
 use smithay::reexports::wayland_protocols::ext::background_effect::v1::client::ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1;
 use smithay::reexports::wayland_protocols::wp::idle_inhibit::zv1::client::zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1;
 use smithay::reexports::wayland_protocols::wp::idle_inhibit::zv1::client::zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1;
+use smithay::reexports::wayland_protocols::wp::pointer_constraints::zv1::client::zwp_locked_pointer_v1::ZwpLockedPointerV1;
+use smithay::reexports::wayland_protocols::wp::pointer_constraints::zv1::client::zwp_pointer_constraints_v1::{
+    Lifetime, ZwpPointerConstraintsV1,
+};
 use smithay::reexports::wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1;
 use smithay::reexports::wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::zwp_keyboard_shortcuts_inhibitor_v1::{
     self, ZwpKeyboardShortcutsInhibitorV1,
@@ -93,7 +97,7 @@ use wayland_client::protocol::wl_shm_pool::WlShmPool;
 use wayland_client::protocol::wl_subcompositor::WlSubcompositor;
 use wayland_client::protocol::wl_subsurface::WlSubsurface;
 use wayland_client::protocol::wl_surface::{self, WlSurface};
-use wayland_client::{Connection, Dispatch, Proxy as _, QueueHandle};
+use wayland_client::{delegate_noop, Connection, Dispatch, Proxy as _, QueueHandle};
 
 use crate::utils::id::IdCounter;
 
@@ -129,6 +133,7 @@ pub struct State {
     pub seat: Option<WlSeat>,
     pub shortcuts_inhibit_manager: Option<ZwpKeyboardShortcutsInhibitManagerV1>,
     pub idle_inhibit_manager: Option<ZwpIdleInhibitManagerV1>,
+    pub pointer_constraints: Option<ZwpPointerConstraintsV1>,
     pub system_bell: Option<XdgSystemBellV1>,
     pub gtk_shell: Option<GtkShell1>,
     pub screencopy_manager: Option<ZwlrScreencopyManagerV1>,
@@ -480,6 +485,7 @@ impl Client {
             seat: None,
             shortcuts_inhibit_manager: None,
             idle_inhibit_manager: None,
+            pointer_constraints: None,
             system_bell: None,
             gtk_shell: None,
             screencopy_manager: None,
@@ -652,6 +658,14 @@ impl Client {
 
     pub fn inhibit_shortcuts(&mut self, surface: &WlSurface) {
         self.state.inhibit_shortcuts(surface);
+    }
+
+    /// Lock the pointer to `surface`, again and again, as a game does.
+    pub fn lock_pointer(&mut self, surface: &WlSurface) -> ZwpLockedPointerV1 {
+        let state = &self.state;
+        let pointer = state.seat.as_ref().unwrap().get_pointer(&state.qh, ());
+        let constraints = state.pointer_constraints.as_ref().unwrap();
+        constraints.lock_pointer(surface, &pointer, None, Lifetime::Persistent, &state.qh, ())
     }
 
     /// Create a `zwp_idle_inhibitor_v1` on `surface`; destroy the returned proxy to release it.
@@ -1541,6 +1555,8 @@ impl Dispatch<WlRegistry, ()> for State {
                 } else if interface == ZwpIdleInhibitManagerV1::interface().name {
                     let version = min(version, ZwpIdleInhibitManagerV1::interface().version);
                     state.idle_inhibit_manager = Some(registry.bind(name, version, qh, ()));
+                } else if interface == ZwpPointerConstraintsV1::interface().name {
+                    state.pointer_constraints = Some(registry.bind(name, 1, qh, ()));
                 } else if interface == GtkShell1::interface().name {
                     let version = min(version, GtkShell1::interface().version);
                     state.gtk_shell = Some(registry.bind(name, version, qh, ()));
@@ -2307,6 +2323,9 @@ impl Dispatch<ZwpKeyboardShortcutsInhibitManagerV1, ()> for State {
         unreachable!()
     }
 }
+
+delegate_noop!(State: ignore ZwpPointerConstraintsV1);
+delegate_noop!(State: ignore ZwpLockedPointerV1);
 
 impl Dispatch<ZwpIdleInhibitManagerV1, ()> for State {
     fn event(

@@ -2,9 +2,10 @@
 
 //! The front-to-back order of what clients put on a display.
 //!
-//! Drawing (`Synoik::render_inner`), the pointer (`Synoik::contents_under` and the
-//! `is_*_obscured_under` tests) and the keyboard (`Synoik::wanted_keyboard_focus`) all take the
-//! order from here. The rules, and why they are so, are in `docs/fork/layer-shell.md`.
+//! Drawing (`Synoik::render_inner`) and the pointer (`Synoik::contents_under` and the
+//! `is_*_obscured_under` tests) take the order from here, and the keyboard goes to the prompt that
+//! is on top in it (`Synoik::wanted_keyboard_focus`; the rest of the focus order is its own). The
+//! rules, and why they are so, are in `docs/fork/layer-shell.md`.
 //!
 //! Whether a surface is on the display at all is a separate question, asked per surface:
 //! `Synoik::layer_surface_alpha` for drawing and `Synoik::is_layer_surface_inert` for input.

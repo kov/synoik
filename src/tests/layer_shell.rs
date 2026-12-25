@@ -888,12 +888,16 @@ fn a_prompt_goes_over_a_fullscreen_window_and_a_bar_does_not() {
         assert_eq!(f.synoik().window_under(at).is_none(), over);
         assert!(f.synoik().window_under(Point::from((100., 540.))).is_some());
 
-        // The window takes the keyboard back.
+        // The window has the keyboard back.
         f.client(id).layer(&layer).attach_null();
         f.client(id).layer(&layer).commit();
         f.double_roundtrip(id);
         f.settle();
-        assert!(!layer_has_keyboard(&mut f));
+        let focus = f.synoik().keyboard_focus.surface().cloned();
+        assert_eq!(
+            focus.as_ref(),
+            Some(mapped.toplevel().unwrap().wl_surface())
+        );
     }
 }
 
@@ -966,4 +970,77 @@ fn the_peeked_strip_takes_the_pointer_from_a_desktop_menu() {
     assert!(f.synoik().layout.peek_takes_pointer(&output, at));
     let under = f.synoik().contents_under(at);
     assert!(under.layer.is_none() && under.surface.is_none());
+    assert!(f.synoik().thumbnail_under(at).is_some());
+}
+
+/// A prompt has the keyboard over a menu too, or a password would be typed into the menu.
+#[test]
+fn a_prompt_takes_the_keyboard_from_a_bars_menu() {
+    let mut f = Fixture::new();
+    f.add_output(1, (1920, 1080));
+    let id = f.add_client();
+    let bar = map_layer(&mut f, id, Layer::Top, (40, 300), on_demand(Anchor::Left));
+    let popup = f.client(id).create_grabbing_layer_popup(&bar, 100);
+    f.double_roundtrip(id);
+    f.client(id).map_popup(&popup);
+    f.double_roundtrip(id);
+    f.settle();
+    assert!(f.synoik().popup_grab.as_ref().unwrap().has_keyboard_grab);
+    let before = f.synoik().keyboard_focus.surface().cloned();
+    assert!(before.is_some());
+
+    let props = LayerConfigureProps {
+        kb_interactivity: Some(KeyboardInteractivity::Exclusive),
+        ..Default::default()
+    };
+    map_layer(&mut f, id, Layer::Top, (400, 400), props);
+    pointer_motion_to(&mut f, 960., 540.);
+    f.settle();
+    let prompt = f.synoik().pointer_contents.layer.clone().unwrap();
+    let focus = f.synoik().keyboard_focus.surface().cloned();
+    assert_eq!(focus.as_ref(), Some(prompt.wl_surface()));
+    assert!(f.synoik().popup_grab.is_none());
+}
+
+/// A game locks the pointer only while it has the keyboard, as in mutter
+/// (`should_constraint_be_enabled`, `meta-wayland-pointer-constraints.c:462`). Otherwise a prompt
+/// over it could not be reached.
+#[test]
+fn a_prompt_frees_the_pointer_from_the_game_beneath() {
+    let mut f = Fixture::new();
+    f.add_output(1, (1920, 1080));
+    let id = f.add_client();
+    let window = map_window_sized(&mut f, id, (1920, 1000), None);
+    pointer_motion_to(&mut f, 960., 540.);
+    f.settle();
+    f.client(id).lock_pointer(&window);
+    f.double_roundtrip(id);
+    let moves = |f: &mut Fixture| {
+        let at = |f: &mut Fixture| f.synoik().seat.get_pointer().unwrap().current_location();
+        let before = at(f);
+        f.pointer_motion(5., 0.);
+        f.settle();
+        at(f) != before
+    };
+    assert!(!moves(&mut f), "precondition: the pointer is locked");
+
+    // Away from the pointer, so the surface beneath it is still the game.
+    let props = LayerConfigureProps {
+        anchor: Some(Anchor::Left),
+        kb_interactivity: Some(KeyboardInteractivity::Exclusive),
+        ..Default::default()
+    };
+    let prompt = map_layer(&mut f, id, Layer::Top, (400, 400), props);
+    assert!(f.synoik().pointer_contents.window.is_some());
+    assert!(moves(&mut f));
+    assert!(moves(&mut f), "and it does not lock again");
+
+    f.client(id).layer(&prompt).attach_null();
+    f.client(id).layer(&prompt).commit();
+    f.double_roundtrip(id);
+    f.settle();
+    assert!(
+        !moves(&mut f),
+        "the game has the keyboard, and so the pointer"
+    );
 }

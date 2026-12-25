@@ -4041,6 +4041,8 @@ impl State {
 
             self.synoik.keyboard_focus.clone_from(&focus);
             keyboard.set_focus(self, focus.into_surface(), SERIAL_COUNTER.next_serial());
+            self.synoik.release_pointer_from_unfocused();
+            self.synoik.maybe_activate_pointer_constraint();
 
             // FIXME: can be more granular.
             self.synoik.queue_redraw_all();
@@ -10325,7 +10327,19 @@ impl Synoik {
             let focus_on_layer =
                 |layer| excl_focus_on_layer(layer).or_else(|| on_d_focus_on_layer(layer));
 
-            let mut surface = grab_on_layer(Layer::Overlay);
+            let fullscreen = mon.render_above_top_layer();
+            // Prompts come first, over another surface's menu too: a password must not be typed
+            // into it. A prompt's own menu has the prompt for its root.
+            let mut surface = stacking::ABOVE_CHROME
+                .iter()
+                .chain(stacking::in_front_of(Stratum::Windows, fullscreen))
+                .filter_map(|stratum| match stratum {
+                    Stratum::Surfaces(set) if !set.moves_with_workspaces() => Some(set.layer()),
+                    _ => None,
+                })
+                .find_map(excl_focus_on_layer);
+
+            surface = surface.or_else(|| grab_on_layer(Layer::Overlay));
             // FIXME: we shouldn't prioritize the top layer grabs over regular overlay input or a
             // fullscreen layout window. This will need tracking in grab() to avoid handing it out
             // in the first place. Or a better way to structure this code.
@@ -10335,16 +10349,6 @@ impl Synoik {
             surface = surface.or_else(|| grab_on_layer(Layer::Background));
 
             surface = surface.or_else(|| focus_on_layer(Layer::Overlay));
-
-            let fullscreen = mon.render_above_top_layer();
-            // The strata in front of the windows that hold prompts, wherever they are.
-            for stratum in stacking::in_front_of(Stratum::Windows, fullscreen) {
-                if let Stratum::Surfaces(set) = stratum {
-                    if !set.moves_with_workspaces() {
-                        surface = surface.or_else(|| excl_focus_on_layer(set.layer()));
-                    }
-                }
-            }
 
             if fullscreen {
                 surface = surface.or_else(layout_focus);
@@ -10780,8 +10784,7 @@ impl Synoik {
         output: &Output,
         pos_within_output: Point<f64, Logical>,
     ) -> bool {
-        self.any_layer_surface_under(output, pos_within_output, stacking::ABOVE_CHROME)
-            || self.is_obscured_under(output, pos_within_output, Stratum::MovedWindow)
+        self.is_obscured_under(output, pos_within_output, Stratum::MovedWindow)
     }
 
     /// Whether a layer surface covers the windows, or their previews.
@@ -10790,10 +10793,10 @@ impl Synoik {
         output: &Output,
         pos_within_output: Point<f64, Logical>,
     ) -> bool {
-        self.any_layer_surface_under(output, pos_within_output, stacking::ABOVE_CHROME)
-            || self.is_obscured_under(output, pos_within_output, Stratum::Windows)
+        self.is_obscured_under(output, pos_within_output, Stratum::Windows)
     }
 
+    /// Whether a layer surface covers this place in the order.
     fn is_obscured_under(
         &self,
         output: &Output,
@@ -10802,7 +10805,8 @@ impl Synoik {
     ) -> bool {
         let mon = self.layout.monitor_for_output(output).unwrap();
         let strata = stacking::in_front_of(stratum, mon.render_above_top_layer());
-        self.any_layer_surface_under(output, pos_within_output, strata)
+        self.any_layer_surface_under(output, pos_within_output, stacking::ABOVE_CHROME)
+            || self.any_layer_surface_under(output, pos_within_output, strata)
     }
 
     /// Whether shell chrome drawn over the *live* desktop covers this point: a peeked
@@ -10978,10 +10982,7 @@ impl Synoik {
 
         let (output, pos_within_output) = self.output_under(pos)?;
 
-        if self.is_sticky_obscured_under(output, pos_within_output) {
-            return None;
-        }
-        if self.is_layout_obscured_under(output, pos_within_output) {
+        if self.is_obscured_under(output, pos_within_output, Stratum::ThumbnailStrip) {
             return None;
         }
 
@@ -16387,6 +16388,30 @@ impl Synoik {
         output_state.lock_surface = Some(surface);
     }
 
+    /// Whether a client may lock or confine the pointer to `surface`: only while its window has the
+    /// keyboard, as in mutter (`should_constraint_be_enabled`,
+    /// `meta-wayland-pointer-constraints.c:462-516`). Otherwise what took the keyboard from it, a
+    /// prompt over a game, could not be reached.
+    fn may_constrain_pointer(&self, surface: &WlSurface) -> bool {
+        self.keyboard_focus.surface() == Some(&self.find_root_shell_surface(surface))
+    }
+
+    /// End a lock or confinement whose window has lost the keyboard.
+    fn release_pointer_from_unfocused(&self) {
+        let pointer = self.seat.get_pointer().unwrap();
+        let Some(surface) = pointer.current_focus() else {
+            return;
+        };
+        if self.may_constrain_pointer(&surface) {
+            return;
+        }
+        with_pointer_constraint(&surface, &pointer, |constraint| {
+            if let Some(constraint) = constraint.filter(|c| c.is_active()) {
+                constraint.deactivate();
+            }
+        });
+    }
+
     /// Activates the pointer constraint if necessary according to the current pointer contents.
     ///
     /// Make sure the pointer location and contents are up to date before calling this.
@@ -16394,6 +16419,9 @@ impl Synoik {
         let Some((surface, surface_loc)) = &self.pointer_contents.surface else {
             return;
         };
+        if !self.may_constrain_pointer(surface) {
+            return;
+        }
 
         let pointer = self.seat.get_pointer().unwrap();
         if Some(surface) != pointer.current_focus().as_ref() {

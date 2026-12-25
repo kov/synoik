@@ -13,8 +13,8 @@ and `vulkan_*layer*` in `src/tests/vulkan_render.rs`.
 
 ## Where each layer goes
 
-`src/stacking.rs` holds the order of what clients draw, and drawing, the pointer and the keyboard all take it from there. A
-change of order is made in that file, and nowhere else.
+`src/stacking.rs` holds the order of what clients draw. Drawing and the pointer take it from there, and
+the keyboard goes to the prompt that is on top in it.
 
 Front to back: lock screen, modal dialogs, screenshot UI, switcher, OSD, **`Overlay`**, our panel and
 its popovers, notification banner, dock, the overview's controls, **`Top`**, windows, **`Bottom`**,
@@ -60,7 +60,11 @@ slide over a fullscreen window, or every bar would be reconfigured each time.
 - Mapping an on-demand surface focuses it on `Top` and `Overlay` only. The layers under the windows
   are the desktop, and must not take the keyboard from a window.
 - Opening the overview or App Exposé ends on-demand focus, or type-to-search would go to the client.
-- `Exclusive` on `Top` and `Overlay` always wins, as the protocol requires.
+- `Exclusive` on `Top` and `Overlay` wins over windows and other surfaces' menus, as the protocol
+  requires. The shell's own modes come before it. A prompt on a display that is not in use gets the
+  keyboard once the user goes there.
+- A client's lock or confinement of the pointer lasts only while its window has the keyboard, as in
+  mutter, so a prompt over a game can be reached.
 - A client's popup grab is given only to a surface that has the input, by the same function that places
   the focus (`Synoik::wanted_keyboard_focus`).
 
