@@ -19,7 +19,7 @@
 | Ahead 4: The panel's reserved strip is a stored copy that is not refreshed when Large Text or the font changes the panel's height | bug, medium | confirmed | Fixed in 6183edf5. |
 | Ahead 5: Every commit of a layer surface runs the full output-resize path, including the icon prewarm for the whole app grid | cleanup, low | partly | Fixed in 6183edf5. The cost was never measured. |
 | Ahead 6: An exclusive launcher on Top gets neither the keyboard nor the screen over a fullscreen window, though the document says it always wins | mismatch, medium | confirmed | The same as overall 3. |
-| Ahead 7: A client's wallpaper is absent from the overview's backdrop, the thumbnails and App Exposé, which show GNOME's instead | design-change, low | confirmed | **Owner to decide.** `layer-shell.md` records the gap. |
+| Ahead 7: A client's wallpaper is absent from the overview's backdrop, the thumbnails and App Exposé, which show GNOME's instead | design-change, low | confirmed | **Backlog**, by the owner's decision. `layer-shell.md` records the gap. |
 | Ahead 8: App Exposé builds the preview chrome twice per frame, the second time under an opaque backdrop | cleanup, low | confirmed | Fixed in 6183edf5. |
 | Tenets 1: A click on an Exclusive Top launcher over App Exposé or the overview goes to the preview beneath it | bug, medium | confirmed | Fixed in 6183edf5. |
 | Tenets 2: exceptions.md misses several approved differences from GNOME, including the one made in this range | mismatch, low | partly | Fixed in 6183edf5. |

@@ -79,7 +79,8 @@ is a setting of its own.
 ## Open
 
 - **A client's wallpaper is missing from the overview's backdrop, the thumbnails and App Exposé**, which
-  draw GNOME's picture.
+  draw GNOME's picture. Backlog. Closing it needs a blur source that changes with the client's commits;
+  weigh that cost against `foundation.md` first.
 
 - **Never run against real clients.** Wanted: a bar (waybar), a launcher (fuzzel), a region picker
   (slurp), a wallpaper (swaybg) and an on-screen keyboard (wvkbd), at 1× and a fractional scale, on
