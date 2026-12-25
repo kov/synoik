@@ -6,6 +6,11 @@ License: GPL-3.0-only (our parts; inherited niri code stays GPL-3.0-or-later).
 
 Design doc: `docs/fork/STRATEGY.md` — read it before any large change.
 
+How we fix, test and claim things: `docs/disciplines.md` — it applies to every change. An invariant gets
+an entry in `scripts/sabotage-sweep.py`. A milestone ends with a design review (`docs/reviews/README.md`);
+it starts six agents, so ask first. Check a design against `docs/reviews/risky-patterns.md`, and record a
+deliberate difference from GNOME in `docs/reviews/exceptions.md` with the test that pins it.
+
 **Tenet — GNOME's way replaces niri's.** We are turning this niri fork into a faithful Rust
 rewrite of gnome-shell. When niri merely does the same thing *differently* (its own config knob,
 its own default, its own settings surface), throw niri's way away and implement GNOME's — e.g.

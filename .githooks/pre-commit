@@ -22,3 +22,9 @@ cargo +stable clippy --workspace --all-targets -- -D warnings || {
     echo "cargo clippy found issues" >&2
     exit 1
 }
+
+# Builds nothing: a sabotage entry whose target was refactored away would test nothing.
+python3 scripts/sabotage-sweep.py --check-targets || {
+    echo "a sabotage entry no longer matches the code; update scripts/sabotage-sweep.py" >&2
+    exit 1
+}
