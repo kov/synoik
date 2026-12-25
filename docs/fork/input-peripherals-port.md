@@ -3,6 +3,10 @@
 Status: **landed** for touchpad, mouse, trackball, pointingstick and keyboard repeat/numlock.
 Tablet and touchscreen are deferred (below).
 
+**Backlog: touch and pen do not reach the shell's own chrome.** The panel, popovers, banner, dock, dash
+and dialogs are hit-tested on the pointer's path only. A finger or a pen on them reaches neither them nor
+what is beneath. gnome-shell's actors take all three.
+
 Per the fork tenet, GNOME's way replaces niri's: device settings used to come from the config
 file's `input {}` block and now come from the schemas GNOME Settings writes, so
 **Settings → Mouse & Touchpad** is how a device is configured. The config file is gone entirely

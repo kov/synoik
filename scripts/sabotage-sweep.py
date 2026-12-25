@@ -20,7 +20,8 @@ starts from its build.
 once and its witness still exists, which the pre-commit hook asks.
 
 Every witness is first run on the clean tree, and must run and pass there: a witness that skips or was
-renamed says nothing. An edit that does not compile is BROKEN, not RED.
+renamed says nothing. RED prints the assertion that failed, to be read: it should be the one the entry
+is about. An edit that does not compile, or a witness that hangs or dies without a panic, is BROKEN.
 
 When an entry moves a bound, it moves it to another finite value. The witness may feed the code an
 enormous one, and a bound that is gone takes the machine's memory with it.
@@ -36,6 +37,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 TREE = ROOT.parent / 'synoik-sabotage'
 WITNESS_TIMEOUT = 120
+
+GOOD, FAILED = 'passed', 'failed'
 
 # (what goes wrong, file, what to replace, what with, witness: the test's full path)
 SABOTAGES = [
@@ -56,11 +59,90 @@ SABOTAGES = [
     (
         'a bar that has faded out of the overview still takes input',
         'src/synoik.rs',
-        """        (self.layout.is_overview_open() || self.layout.is_app_expose_open())
-            && Self::fades_in_shell_view(surface, layer)""",
-        """        self.layout.is_app_expose_open()
-            && Self::fades_in_shell_view(surface, layer)""",
+        """                || Self::fades_in_shell_view(surface, layer))""",
+        """                || Self::fades_in_shell_view(surface, layer) && self.is_locked())""",
         'tests::layer_shell::a_top_layer_bar_is_inert_in_the_overview',
+    ),
+    (
+        'a desktop layer that App Exposé covers still takes input',
+        'src/synoik.rs',
+        """            && (matches!(layer, Layer::Bottom | Layer::Background)""",
+        """            && (matches!(layer, Layer::Bottom | Layer::Background) && self.is_locked()""",
+        'tests::layer_shell::a_desktop_layer_is_inert_under_app_expose',
+    ),
+    (
+        'a menu keeps its grab when the overview opens',
+        'src/synoik.rs',
+        """            if !stays {
+                self.end_popup_grab();""",
+        """            if !stays && self.synoik.is_locked() {
+                self.end_popup_grab();""",
+        'tests::layer_shell::opening_the_overview_ends_a_bars_popup_grab',
+    ),
+    (
+        'a window is given a popup grab while the shell has the input',
+        'src/handlers/xdg_shell.rs',
+        """        let allowed = focus.surface() == Some(&root)
+""",
+        """        let allowed = self.synoik.layout.focus().is_some()
+""",
+        'tests::layer_shell::a_late_menu_gets_no_grab_from_an_open_shell_view',
+    ),
+    (
+        'a preview takes the click meant for the launcher over it',
+        'src/input/mod.rs',
+        """            if self.synoik.is_sticky_obscured_under(output, pos) {
+                return None;
+            }
+            return self""",
+        """            return self""",
+        'tests::layer_shell::a_launcher_takes_the_pointer_from_the_previews_beneath',
+    ),
+    (
+        'a preview closes under the launcher over it',
+        'src/input/mod.rs',
+        """        if self.synoik.is_sticky_obscured_under(output, pos) {
+            return None;
+        }
+        let mon""",
+        """        let mon""",
+        'tests::layer_shell::a_launcher_takes_the_pointer_from_the_previews_beneath',
+    ),
+    (
+        'a tap on the panel leaves App Exposé',
+        'src/input/mod.rs',
+        """            _ if under.shell_chrome => return true,""",
+        """            _ if under.shell_chrome && self.synoik.is_locked() => return true,""",
+        'tests::layer_shell::a_touch_on_the_panel_does_not_leave_app_expose',
+    ),
+    (
+        'a poking dock takes the pointer where it draws nothing',
+        'src/synoik.rs',
+        """self.dash.filter_poke(hit, self.dock.is_poking_on(output))""",
+        """self.dash.filter_poke(hit, self.dock.is_poking_on(output) && self.is_locked())""",
+        'tests::layer_shell::a_poking_dock_takes_the_pointer_only_where_an_icon_is',
+    ),
+    (
+        'a bar under the dock takes the pointer from it',
+        'src/synoik.rs',
+        """                || self.dock_hit(output, pos_within_output).is_some())
+        {""",
+        """                || self.dock_hit(output, pos_within_output).is_some() && self.is_locked())
+        {""",
+        'tests::layer_shell::the_dock_takes_the_pointer_from_a_bar_beneath',
+    ),
+    (
+        'the panel grows over the windows it reserved room from',
+        'src/synoik.rs',
+        """                self.reserved_space_changed(&output);
+            }
+        }
+    }""",
+        """                self.queue_redraw(&output);
+            }
+        }
+    }""",
+        'tests::layer_shell::the_reserved_strip_follows_the_panels_height',
     ),
     (
         'a workspace switch moves the keyboard before it lands',
@@ -191,21 +273,27 @@ def build():
 
 
 def witness(binary, test):
-    """'passed', 'failed', or why it is neither."""
+    """GOOD, FAILED or why it is neither, and what the witness said when it failed."""
     try:
         run = subprocess.run(
             [str(binary), test, '--exact', '--nocapture'],
             cwd=TREE, capture_output=True, text=True, timeout=WITNESS_TIMEOUT,
         )
     except subprocess.TimeoutExpired:
-        return 'failed'
+        return f'hung for {WITNESS_TIMEOUT} s', ''
     out = run.stdout + run.stderr
     if 'running 1 test' not in out:
-        return 'did not run'
+        return 'did not run', ''
     if re.search(r'^.*\bskipping\b', out, re.M | re.I):
-        return 'skipped itself'
-    # A panic in a destructor aborts, and that is a witness catching it too.
-    return 'passed' if run.returncode == 0 else 'failed'
+        return 'skipped itself', ''
+    if run.returncode == 0:
+        return GOOD, ''
+    # A panic in a destructor aborts, and that is a witness catching it too. A death without a panic
+    # is not: nothing asserted.
+    said = re.search(r'panicked at (.+)\n(.*)', out)
+    if not said:
+        return f'died without a panic (exit {run.returncode})', ''
+    return FAILED, f'{said[1]} {said[2]}'[:150]
 
 
 def main():
@@ -237,8 +325,8 @@ def main():
         sys.exit(f'the clean tree does not build:\n{errors[-3000:]}')
     ready = []
     for entry in entries:
-        result = witness(binary, entry[4])
-        if result == 'passed':
+        result, _ = witness(binary, entry[4])
+        if result == GOOD:
             ready.append(entry)
         else:
             bad += 1
@@ -251,14 +339,16 @@ def main():
         try:
             path.write_text(clean.replace(old, new))
             binary, errors = build()
-            result = witness(binary, test) if binary else 'broken'
+            result, said = witness(binary, test) if binary else ('does not compile', '')
         finally:
             path.write_text(clean)
-        verdict = {'failed': 'RED', 'passed': 'SURVIVED', 'broken': 'BROKEN'}.get(result, 'UNUSABLE')
+        verdict = {FAILED: 'RED', GOOD: 'SURVIVED'}.get(result, 'BROKEN')
         bad += verdict != 'RED'
         print(f'{verdict:<9} {name} ({time.monotonic() - start:.0f} s)', flush=True)
-        if result == 'broken':
-            print(errors[-1500:], flush=True)
+        if verdict == 'RED':
+            print(f'          {said}', flush=True)
+        elif verdict == 'BROKEN':
+            print(f'          {result}\n{errors[-1500:]}', flush=True)
 
     if not keep:
         git('worktree', 'remove', '--force', str(TREE))

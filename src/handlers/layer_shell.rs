@@ -71,7 +71,7 @@ impl WlrLayerShellHandler for State {
             None
         };
         if let Some(output) = output {
-            self.synoik.output_resized(&output);
+            self.synoik.reserved_space_changed(&output);
         }
     }
 
@@ -119,6 +119,13 @@ impl State {
             .unwrap();
 
         if is_mapped(surface) {
+            // Its subsurfaces come and go with its commits, and each needs the output's scale.
+            let scale = output.current_scale();
+            let transform = output.current_transform();
+            layer.with_surfaces(|surface, data| {
+                send_scale_transform(surface, data, scale, transform);
+            });
+
             let was_unmapped = self.synoik.unmapped_layer_surfaces.remove(surface);
 
             if was_unmapped {
@@ -195,7 +202,7 @@ impl State {
         drop(map);
 
         // This will call queue_redraw() inside.
-        self.synoik.output_resized(&output);
+        self.synoik.reserved_space_changed(&output);
 
         true
     }

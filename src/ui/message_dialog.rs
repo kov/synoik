@@ -615,13 +615,11 @@ impl MessageDialog {
         let accent_rgba: Rgba = widget::style::accent_rgba(accent);
 
         // Everything painted is in the key: the words, the focus, the tick, the accent.
-        let revision = {
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            content.hash(&mut hasher);
-            self.focused.hash(&mut hasher);
-            accent.hash(&mut hasher);
-            hasher.finish()
-        };
+        let revision = widget::Revision::new()
+            .of(content)
+            .of(self.focused)
+            .of(accent)
+            .done();
 
         let texture = {
             let mut cache = self.cache.borrow_mut();

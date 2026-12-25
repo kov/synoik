@@ -605,6 +605,22 @@ impl Client {
     /// The initial commit is made and its configure will be acked; the caller maps it by
     /// attaching a buffer to the returned surface.
     pub fn create_grabbing_layer_popup(&mut self, parent: &WlSurface, size: i32) -> WlSurface {
+        self.create_grabbing_popup(size, None, Some(parent))
+    }
+
+    /// The same for a window's popup.
+    pub fn create_grabbing_window_popup(&mut self, parent: &WlSurface, size: i32) -> WlSurface {
+        let xdg_surface = self.window(parent).xdg_surface.clone();
+        self.create_grabbing_popup(size, Some(&xdg_surface), None)
+    }
+
+    /// A layer surface adopts its popup after it is made, so it is not the xdg parent.
+    fn create_grabbing_popup(
+        &mut self,
+        size: i32,
+        parent: Option<&XdgSurface>,
+        layer: Option<&WlSurface>,
+    ) -> WlSurface {
         let state = &mut self.state;
         let surface = state
             .compositor
@@ -616,15 +632,17 @@ impl Client {
         positioner.set_size(size, size);
         positioner.set_anchor_rect(0, 0, 1, 1);
         let xdg_surface = wm_base.get_xdg_surface(&surface, &state.qh, ());
-        let popup = xdg_surface.get_popup(None, &positioner, &state.qh, ());
-        state.layer(parent).layer_surface.get_popup(&popup);
+        let popup = xdg_surface.get_popup(parent, &positioner, &state.qh, ());
+        if let Some(layer) = layer {
+            state.layer(layer).layer_surface.get_popup(&popup);
+        }
         let seat = self.state.seat.as_ref().unwrap();
         popup.grab(seat, 0);
         surface.commit();
         surface
     }
 
-    /// Give a surface from [`Self::create_grabbing_layer_popup`] its content.
+    /// Give a surface from [`Self::create_grabbing_popup`] its content.
     pub fn map_popup(&mut self, surface: &WlSurface) {
         let spbm = self.state.spbm.as_ref().unwrap();
         let buffer = spbm.create_u32_rgba_buffer(0, 0, 0, 0, &self.state.qh, ());

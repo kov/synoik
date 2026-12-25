@@ -4772,6 +4772,12 @@ impl<W: LayoutElement> Monitor<W> {
             return 0.;
         }
 
+        self.fullscreen_fraction() * (1. - overview)
+    }
+
+    /// How far the view stands on a workspace whose window covers the top layer: 1 on one, and
+    /// between two while a switch moves. The overview does not enter into it.
+    pub fn fullscreen_fraction(&self) -> f64 {
         let last = self.workspaces.len() - 1;
         // A gesture can pull the position past either end; there is no workspace out there to
         // interpolate towards, so the edge one holds.
@@ -4779,9 +4785,7 @@ impl<W: LayoutElement> Monitor<W> {
         let lo = pos.floor() as usize;
         let hi = pos.ceil() as usize;
         let hidden_at = |idx: usize| f64::from(self.workspaces[idx].render_above_top_layer());
-        let between = hidden_at(lo) + (hidden_at(hi) - hidden_at(lo)) * (pos - pos.floor());
-
-        between * (1. - overview)
+        hidden_at(lo) + (hidden_at(hi) - hidden_at(lo)) * (pos - pos.floor())
     }
 
     /// The between-workspaces insert hint's box as drawn — for the conformance corpus,

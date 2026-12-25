@@ -25,6 +25,12 @@ answer, and a standing question for the next review. What is merely unfinished i
 - **A workspace that a switch only passes over keeps its size.**
   `docs/fork/workspace-inactive-scale-divergence.md`.
   *Pinned by* `a_switch_that_skips_workspaces_leaves_their_size_alone`.
+- **A switch slides one continuous row, blurred by its speed.** `docs/fork/workspace-switch-motion-blur.md`.
+  *Pinned by* `a_keyboard_workspace_switch_is_smeared_by_how_fast_it_moves`.
+- **Thumbnails can be dragged to reorder workspaces, and the strip and the app grid's row are one row.**
+  `docs/fork/dynamic-workspaces-divergence.md` §2b.
+  *Pinned by* `overview_dragging_a_thumbnail_reorders_the_workspaces` and
+  `the_workspace_row_closes_and_reorders_in_the_app_grid_too`.
 - **The search entry rests collapsed.** `docs/fork/overview-port.md`.
   *Pinned by* `overview_search_entry_rests_collapsed_and_expands_on_typing`.
 - **The dash is also a dock.** Both draw one `Dash`. `docs/fork/dock-divergence.md`.
@@ -36,8 +42,10 @@ answer, and a standing question for the next review. What is merely unfinished i
   keeps to this workspace. `docs/fork/alt-tab-port.md`.
   *Pinned by* `switch_group_walks_the_current_apps_windows_as_a_window_switcher` and
   `alt_above_tab_switches_the_apps_windows_on_this_workspace_only`.
-- **Each switcher previews what it would raise**, in drawing order only.
-  *Pinned by* `the_switcher_previews_another_workspace_and_gives_it_back`.
+- **Each switcher previews what it would raise.** The raise is in drawing order only. A selection on
+  another workspace really switches there, and Escape goes back.
+  *Pinned by* `a_switcher_shows_what_it_would_raise_and_puts_it_back_on_escape` and
+  `the_switcher_previews_another_workspace_and_gives_it_back`.
 - **The screenshot UI can take every display, and can wait.** `docs/fork/screenshot-ui-port.md`.
   *Pinned by* `all_displays_takes_every_display_and_a_press_narrows_it` and
   `arming_a_delayed_capture_does_not_answer_its_caller`.
@@ -50,8 +58,14 @@ answer, and a standing question for the next review. What is merely unfinished i
   *Pinned by* `panel_slides_away_with_the_switch_onto_a_fullscreen_workspace`.
 - **Layer shell is supported, which GNOME does not do.** `Overlay` goes above our panel and dock, a `Top`
   bar goes below the panel and fades out with the overview. `docs/fork/layer-shell.md`.
-  *Pinned by* `an_overlay_surface_takes_the_pointer_from_the_panel`, `a_top_bar_goes_below_our_panel` and
-  `a_top_layer_bar_is_inert_in_the_overview`.
+  *Pinned by* `an_overlay_surface_takes_the_pointer_from_the_panel`, `a_top_bar_goes_below_our_panel`,
+  `a_top_layer_bar_is_inert_in_the_overview` and
+  `vulkan_a_top_layer_bar_fades_out_as_the_overview_opens`.
+
+## Sessions
+
+- **The name of a closed window in a saved session can be claimed again.**
+  `docs/fork/session-management-port.md`. *Pinned by* `a_dead_toplevels_name_can_be_claimed_again`.
 
 ## Lock and accessibility
 
@@ -68,6 +82,6 @@ answer, and a standing question for the next review. What is merely unfinished i
 
 - **Seven calloop timers are not on the compositor's clock.** Each has an `#[allow]`;
   `clippy.toml` gives the reasons and refuses the rest. *Pinned by* the clippy gate.
-- **Most `unsafe` blocks in `synoik-vk` and the Vulkan renderer have no reason written.** They are calls
-  into `ash`, whose contract is the specification's; the validation layer is the checker. *No test* holds
-  the reasons.
+- **Most `unsafe` blocks have no reason written.** In `synoik-vk` and the Vulkan renderer they are calls
+  into `ash`, whose contract is the specification's; the validation layer is the checker. Elsewhere they
+  are mostly system calls, and nothing checks them. *No test* holds the reasons.

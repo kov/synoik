@@ -717,8 +717,8 @@ impl GnomeSettings {
     }
 
     /// Publish this model's style to the UI: its base font ([`crate::ui::publish_base_font`])
-    /// and High Contrast ([`crate::ui::publish_high_contrast`]). Call it after anything that may
-    /// have moved `font-name`, Large Text or High Contrast.
+    /// and High Contrast ([`crate::ui::publish_high_contrast`]). Once there are outputs,
+    /// `Synoik::publish_style` is the one to call: the panel's height follows the font.
     pub fn publish_style(&self) {
         crate::ui::publish_base_font(self.realized_base_font_pt(), &self.base_font_family);
         crate::ui::publish_high_contrast(self.a11y.get(A11yToggle::HighContrast));

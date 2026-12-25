@@ -17572,3 +17572,46 @@ fn vulkan_a_top_layer_bar_fades_out_as_the_overview_opens() {
         "it popped instead of fading: {samples:?}"
     );
 }
+
+/// A `Top` bar behind a fullscreen window was not on screen, so it does not flash over the window
+/// as the overview or App Exposé opens and closes.
+#[test]
+fn vulkan_a_bar_behind_a_fullscreen_window_stays_hidden_as_the_overview_moves() {
+    let Some((mut f, id, surface)) = window_fixture_with_client(GREEN, true, None) else {
+        return;
+    };
+    let output = f.synoik_output(1);
+    map_solid_layer(&mut f, id, Layer::Top, (300, 200), RED);
+    let window = f.synoik().layout.focus().unwrap().window.clone();
+    f.synoik().layout.toggle_fullscreen(&window);
+    f.double_roundtrip(id);
+    let w = f.client(id).window(&surface);
+    w.set_size(OUT_W, OUT_H);
+    w.ack_last_and_commit();
+    f.double_roundtrip(id);
+    f.synoik_complete_animations();
+    f.freeze_clock();
+
+    let sample = |f: &mut Fixture| {
+        f.synoik().advance_animations();
+        let (pixels, w, _) = render_output_vulkan(f, &output);
+        px(&pixels, w, 40, 150)
+    };
+    assert_eq!(sample(&mut f), [0, 255, 0, 255], "precondition: covered");
+
+    let mut samples = Vec::new();
+    for open in [true, false] {
+        if open {
+            f.synoik().layout.open_overview();
+        } else {
+            f.synoik().layout.close_overview();
+        }
+        for _ in 0..20 {
+            f.advance_clock(Duration::from_millis(16));
+            samples.push(sample(&mut f));
+        }
+        f.synoik_complete_animations();
+    }
+    let red = |p: &[u8; 4]| p[0] > 128 && p[1] < 100 && p[2] < 100;
+    assert!(!samples.iter().any(red), "the bar flashed: {samples:?}");
+}

@@ -195,9 +195,8 @@ app icon and the caption string. `PreviewOverlay` grows `icon: Option<AppIconRef
 the existing `AppIconCache`) and `caption: String`; the icon is drawn at `alpha = 1` scaled by the
 overview ramp, the caption at the overlay `alpha` that already drives the close button.
 
-The caption pill is a **reusable widget**, not a one-off: `%tooltip` is shared by `.window-caption`,
-the dash label and the screenshot UI (`_dash.scss:104`, `_screenshot.scss:200`), so it lands as
-`widget::Tooltip` per the toolkit-first tenet.
+The caption is a plate of its own (§2.5), not the `widget::Tooltip` that the dash label and the
+screenshot UI share.
 
 ## 4. Slices
 
@@ -208,7 +207,7 @@ the dash label and the screenshot UI (`_dash.scss:104`, `_screenshot.scss:200`),
   `State::launch_app` and exported by `GioLauncher` as `XDG_ACTIVATION_TOKEN`/`DESKTOP_STARTUP_ID`;
   sequence completed by the mapping window (token first, then app id); `Synoik::pending_launches`
   deleted in favour of the table; expiry swept from `sync_running_apps`.
-- **L3 — preview icon + caption. ✅ DONE** (`112fff5c`). `widget::Tooltip`, `Monitor::preview_rects`
+- **L3 — preview icon + caption. ✅ DONE** (`112fff5c`). The caption plate, `Monitor::preview_rects`
   (every drawn preview, not just the hovered ones) + `preview_icon_scale`, the icon uploaded once and
   rescaled on the GPU.
 - **L4 — menu verbs. ✅ DONE.** Open Windows section (a labelled separator + one row per window),

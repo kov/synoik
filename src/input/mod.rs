@@ -2621,7 +2621,7 @@ impl State {
                 // and the indicator's *presence* hangs off this state.
                 self.synoik.gnome_settings.a11y.set(toggle, on);
                 // Large Text re-sizes the UI from this same model, so it moves now too.
-                self.synoik.gnome_settings.publish_style();
+                self.synoik.publish_style();
                 self.synoik.panel.set_a11y(self.synoik.gnome_settings.a11y);
                 // The clicked row also closes the menu, but GNOME's `settings.bind` moves
                 // the switch synchronously — so it flips while the menu fades out rather
@@ -6328,6 +6328,9 @@ impl State {
                 .then(|| {
                     let (output, p) = self.synoik.chrome_under(pos)?;
                     let output = output.clone();
+                    if self.synoik.is_sticky_obscured_under(&output, p) {
+                        return None;
+                    }
                     match self.synoik.layout.window_under(&output, p) {
                         Some((window, _)) => Some(LayoutElement::id(window).clone()),
                         // `preview_overlays` already yields the layout id.
@@ -6573,19 +6576,7 @@ impl State {
             // the same dash, tracking hover the same way. Nothing else of the overview is up.
             // A poke narrows that to the urgent icons, so hover matches what can be clicked.
             match self.synoik.chrome_under(pos) {
-                Some((output, p)) => (
-                    self.synoik
-                        .dash_area(output)
-                        .and_then(|area| self.synoik.dash.hit_test(p, area))
-                        .and_then(|hit| {
-                            self.synoik
-                                .dash
-                                .filter_poke(hit, self.synoik.dock.is_poking_on(output))
-                        }),
-                    None,
-                    None,
-                    None,
-                ),
+                Some((output, p)) => (self.synoik.dock_hit(output, p), None, None, None),
                 None => (None, None, None, None),
             }
         };
@@ -8840,19 +8831,16 @@ impl State {
         // so it produces the same hit and rides the same activation path. Nothing else of the
         // overview is up, so nothing else can be hit.
         if self.synoik.dock_owns_dash(output) {
-            let poking = self.synoik.dock.is_poking_on(output);
-            return self
-                .synoik
-                .dash_area(output)
-                .and_then(|area| self.synoik.dash.hit_test(pos, area))
-                .and_then(|hit| self.synoik.dash.filter_poke(hit, poking))
-                .map(OverviewHit::Dash);
+            return self.synoik.dock_hit(output, pos).map(OverviewHit::Dash);
         }
 
         // App Exposé has no chrome of its own, only the previews and their close buttons.
         if self.synoik.app_expose_ui_visible() {
             if let Some(window) = self.preview_close_under(output, pos) {
                 return Some(OverviewHit::PreviewClose(window));
+            }
+            if self.synoik.is_sticky_obscured_under(output, pos) {
+                return None;
             }
             return self
                 .synoik
@@ -8937,6 +8925,10 @@ impl State {
         output: &Output,
         pos: Point<f64, Logical>,
     ) -> Option<smithay::desktop::Window> {
+        // The previews are below the `Top` layer, unlike the overview's other controls.
+        if self.synoik.is_sticky_obscured_under(output, pos) {
+            return None;
+        }
         let mon = self.synoik.layout.monitor_for_output(output)?;
         mon.preview_overlays()
             .into_iter()
@@ -10949,6 +10941,8 @@ impl State {
                             };
                             self.finish_switcher(outcome);
                         }
+                    } else if self.app_expose_tap(&under) {
+                        // Taken.
                     } else if let Some((window, _)) = under.window {
                         if let Some(output) = is_overview_open.then_some(under.output).flatten() {
                             let mut workspaces = self.synoik.layout.workspaces();
@@ -11595,6 +11589,27 @@ impl State {
         self.compute_absolute_location(evt, self.synoik.output_for_touch())
     }
 
+    /// App Exposé takes a finger or a pen the way it takes a click: a preview goes to its window,
+    /// anywhere else leaves. Previews are activation hits, so nothing reaches a client. Returns
+    /// whether the tap was App Exposé's.
+    fn app_expose_tap(&mut self, under: &crate::synoik::PointContents) -> bool {
+        if !self.synoik.app_expose_ui_visible() || under.layer.is_some() || under.output.is_none() {
+            return false;
+        }
+        match &under.window {
+            // The chrome over it does not take touch or the pen, but it is not the backdrop.
+            _ if under.shell_chrome => return true,
+            Some((window, _)) => {
+                self.synoik.layout.activate_app_expose_window(window);
+            }
+            None => {
+                self.synoik.layout.close_app_expose();
+            }
+        }
+        self.synoik.queue_redraw_all();
+        true
+    }
+
     fn on_touch_down<I: InputBackend>(&mut self, evt: I::TouchDownEvent) {
         let mod_key = self.backend.mod_key(&self.synoik.config.borrow());
         let Some(handle) = self.synoik.seat.get_touch() else {
@@ -11647,21 +11662,8 @@ impl State {
                 self.finish_switcher(outcome);
             }
         } else if !handle.is_grabbed() {
-            // App Exposé takes a touch the way it takes a click: a preview goes to its window,
-            // anywhere else leaves. Previews are activation hits, so nothing reaches a client.
-            if self.synoik.app_expose_ui_visible()
-                && under.layer.is_none()
-                && under.output.is_some()
-            {
-                match &under.window {
-                    Some((window, _)) => {
-                        self.synoik.layout.activate_app_expose_window(window);
-                    }
-                    None => {
-                        self.synoik.layout.close_app_expose();
-                    }
-                }
-                self.synoik.queue_redraw_all();
+            if self.app_expose_tap(&under) {
+                // Taken.
             } else if self.synoik.layout.is_overview_open()
                 && !mod_down
                 && under.layer.is_none()

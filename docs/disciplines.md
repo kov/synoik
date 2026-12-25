@@ -14,7 +14,9 @@ code; this file is what a [design review](reviews/README.md) checks beside them.
 - **Refuse at the trust boundary, assert behind it.** A client, a bus peer, a saved file or a font
   never takes the session down or reads what it was not given: its input is checked and refused by
   name. An `assert!` is for a mistake of ours.
-- **`unsafe` stays in named places**, and each block says which invariant holds and who upholds it.
+- **`unsafe` stays at the edges**: Vulkan (`synoik-vk`, `src/render_helpers/vulkan/`), DRM and dmabuf,
+  PipeWire, PAM, and system calls that have no safe wrapper. A new block says which invariant holds and
+  who upholds it.
 - **After a round of fixes, review the fixes.** Each one is a new design.
 
 ## Testing
@@ -55,5 +57,6 @@ code; this file is what a [design review](reviews/README.md) checks beside them.
 ## Writing
 
 - **Documents and comments say what is true now.** History goes in the commit message.
-- **A deliberate difference from GNOME is recorded** in its port document and in
-  [`reviews/exceptions.md`](reviews/exceptions.md), with the test that pins it.
+- **A deliberate difference from GNOME is recorded** in its port document, with the test that pins it.
+  One that changes behaviour across a subsystem is also listed in
+  [`reviews/exceptions.md`](reviews/exceptions.md).

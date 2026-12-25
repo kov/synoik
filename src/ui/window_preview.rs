@@ -378,18 +378,13 @@ impl PreviewChrome {
 
         // The bake carries the shadow too, so it is the plate padded by the blur's reach
         // (~3σ) plus the downward offset on every side.
-        let pad = CAPTION_SHADOW.blur * 1.5 + 1. + CAPTION_SHADOW.offset.1;
+        let pad = CAPTION_SHADOW.reach() + CAPTION_SHADOW.offset.1;
         let inner = Rectangle::new(Point::from((pad, pad)), plate.size);
         let size = plate.size + Size::from((pad * 2., pad * 2.));
 
         // The cache is per caption string, but the fitted text also depends on the preview's
         // width; a different cut is a different bake.
-        let revision = {
-            use std::hash::{Hash, Hasher};
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            text.hash(&mut h);
-            h.finish()
-        };
+        let revision = widget::Revision::new().of(&text).done();
 
         let mut caches = chrome.captions.borrow_mut();
         let cache = caches.entry(overlay.caption.clone()).or_default();

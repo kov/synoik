@@ -157,6 +157,28 @@ Focus, pointer, display and workspace each answer "which one?", and the code ask
 **Closes it:** one function answers for each kind of action, and a mode that takes the screen takes every
 grab with it.
 
+## Drawn in one order, hit in another
+
+The render path stacks the scene, and each input path keeps an order of its own. What is on top does
+not get the click, or something invisible does.
+
+- An `Overlay` surface was drawn under the panel, and once drawn over it had to be put first in every
+  pointer path by hand (728af49f).
+- The preview's close button took clicks ahead of the launcher drawn over it, and the dock lost them to
+  the bar drawn under it.
+
+**Closes it:** one owner of the order, which drawing and input both ask. Until there is one, a change to
+the stacking lists every hit test that knows it, and tests the pair with a click.
+
+## Space taken by one, placed by another
+
+One part reserves room, another lays things out, and the second does not hear that the first changed.
+
+- The panel's strut was unknown to the layer map, so a client's bar went under the panel (d660c574).
+- Large Text made the panel taller, and the windows kept the old room.
+
+**Closes it:** one value for the room, and the function that changes it also lays out again.
+
 ## A process setting that leaks into what we start
 
 - Applications started with `SIGTERM` blocked, inherited from us, so no logout could ask them to quit
@@ -191,5 +213,5 @@ Searches worth running over a tree, whether or not a bug was reported:
 - a raw `vk::` handle stored without its owner;
 - `==` or `>=` between sizes of which one has been through a configure;
 - `std::env::var` outside a constructor;
-- a comment saying "keep in step with" or "must match";
+- a comment saying "keep in step with", "must match" or "consistent with";
 - a test whose assertion names the constant it guards.

@@ -2569,6 +2569,13 @@ pub struct DropShadowSpec {
     pub color: Rgba,
 }
 
+impl DropShadowSpec {
+    /// How far the blur reaches past the box (~3σ), and a pixel of rounding headroom.
+    pub fn reach(&self) -> f64 {
+        self.blur * 1.5 + 1.
+    }
+}
+
 /// Bake (cached by `(scale, size, revision)`) a card's drop shadow into its own transparent
 /// texture, and return it with the physical `(dx, dy)` to subtract from the card's on-screen
 /// location so the shadow sits behind it. `card_size`/`radius` describe the card; `spec` is the
@@ -2587,7 +2594,7 @@ pub fn bake_card_shadow(
 ) -> anyhow::Result<(TextureBuffer<VkTexture>, Point<i32, Physical>)> {
     // Blur reach (~3σ) + a pixel of ceil headroom, plus the spread, is the pad on every side; the
     // downward offset only extends the bottom (top pad already covers a small upward offset).
-    let reach = spec.blur * 1.5 + 1.;
+    let reach = spec.reach();
     let pad = reach + spec.spread;
     let size = Size::<f64, Logical>::from((
         card_size.w + pad * 2.,

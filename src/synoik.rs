@@ -1920,6 +1920,9 @@ pub struct PointContents {
     pub window: Option<(Window, HitType)>,
     // If surface belongs to a layer surface, this is that layer surface.
     pub layer: Option<LayerSurface>,
+    // Whether the shell's own chrome has the point: a dialog, the panel, the dock. The three above
+    // are then `None`, which is otherwise bare desktop.
+    pub shell_chrome: bool,
 }
 
 #[derive(Debug, Default)]
@@ -2639,7 +2642,7 @@ impl State {
                         // Every point size in the UI is a ratio against this
                         // (`crate::ui::base_font_pt`), so publishing it re-sizes all
                         // text at once — as `st_theme_context_set_font` does.
-                        state.synoik.gnome_settings.publish_style();
+                        state.synoik.publish_style();
                         // Both surfaces are re-derived *after* the assignment: the grid's
                         // order comes out of `app_picker_layout`, so syncing it against
                         // the old settings would show the previous arrangement until some
@@ -3871,21 +3874,21 @@ impl State {
         // The overview and App Exposé take the keyboard as they open, so whatever on-demand focus
         // a layer surface held ends there. On the edge, not for as long as they are up: a launcher
         // mapped or clicked while the overview is open still gets the keyboard.
-        let shell_view_open =
-            self.synoik.layout.is_overview_open() || self.synoik.layout.is_app_expose_open();
+        let shell_view_open = self.synoik.is_shell_view_open();
         if shell_view_open && !self.synoik.shell_view_had_focus {
             self.synoik.layer_shell_on_demand_focus = None;
 
-            // A menu open on a bar that is leaving goes with it. The focus change below only ends
-            // grabs that hold the keyboard, and one on a bar that takes none does not.
-            let on_hidden_layer = self.synoik.popup_grab.as_ref().is_some_and(|g| {
+            // An open menu goes too, unless its layer surface stays live. The focus change below
+            // only ends grabs that hold the keyboard, and one on a bar that takes none, or opened
+            // while an input method held it, does not.
+            let stays = self.synoik.popup_grab.as_ref().is_some_and(|g| {
                 self.synoik.global_space.outputs().any(|output| {
                     layer_map_for_output(output)
                         .layer_for_surface(&g.root, WindowSurfaceType::TOPLEVEL)
-                        .is_some_and(|l| self.synoik.is_layer_surface_hidden(l, l.layer()))
+                        .is_some_and(|l| !self.synoik.is_layer_surface_inert(l, l.layer()))
                 })
             });
-            if on_hidden_layer {
+            if !stays {
                 self.end_popup_grab();
             }
         }
@@ -3900,146 +3903,14 @@ impl State {
 
             // The layer surface can be alive but unmapped, or faded out under the overview.
             good &= self.synoik.mapped_layer_surfaces.contains_key(surface)
-                && !self
-                    .synoik
-                    .is_layer_surface_hidden(surface, surface.layer());
+                && !self.synoik.is_layer_surface_inert(surface, surface.layer());
 
             if !good {
                 self.synoik.layer_shell_on_demand_focus = None;
             }
         }
 
-        // Compute the current focus.
-        let focus = if self.synoik.exit_confirm_dialog.is_open() {
-            KeyboardFocus::ExitConfirmDialog
-        } else if self.synoik.run_dialog.is_open() {
-            KeyboardFocus::RunDialog
-        } else if let Some(kind) = self.synoik.top_message_dialog() {
-            match kind {
-                crate::ui::message_dialog::MessageDialogKind::EndSession => {
-                    KeyboardFocus::EndSessionDialog
-                }
-                crate::ui::message_dialog::MessageDialogKind::KbdA11y => {
-                    KeyboardFocus::KbdA11yDialog
-                }
-            }
-        } else if self.synoik.is_locked() {
-            KeyboardFocus::LockScreen {
-                surface: self.synoik.lock_surface_focus(),
-            }
-        } else if self.synoik.polkit_is_open() {
-            KeyboardFocus::PolkitDialog
-        } else if self.synoik.network_secret_is_open() {
-            KeyboardFocus::NetworkSecretDialog
-        } else if self.synoik.screenshot_ui.is_open() {
-            KeyboardFocus::ScreenshotUi
-        } else if self.synoik.switcher.is_open() {
-            KeyboardFocus::Switcher
-        } else if self.synoik.panel_popover.takes_key_focus() {
-            KeyboardFocus::Popover
-        } else if let Some(output) = self.synoik.layout.active_output() {
-            let mon = self.synoik.layout.monitor_for_output(output).unwrap();
-            let layers = layer_map_for_output(output);
-
-            // Explicitly check for layer-shell popup grabs here, our keyboard focus will stay on
-            // the root layer surface while it has grabs.
-            let layer_grab = self.synoik.popup_grab.as_ref().and_then(|g| {
-                layers
-                    .layer_for_surface(&g.root, WindowSurfaceType::TOPLEVEL)
-                    .filter(|l| !self.synoik.is_layer_surface_hidden(l, l.layer()))
-                    .and_then(|l| l.can_receive_keyboard_focus().then(|| (&g.root, l.layer())))
-            });
-            let grab_on_layer = |layer: Layer| {
-                layer_grab
-                    .and_then(move |(s, l)| if l == layer { Some(s.clone()) } else { None })
-                    .map(|surface| KeyboardFocus::LayerShell { surface })
-            };
-
-            let layout_focus = || {
-                self.synoik
-                    .layout
-                    .focus()
-                    .map(|win| win.toplevel().wl_surface().clone())
-                    .map(|surface| KeyboardFocus::Layout {
-                        surface: Some(surface),
-                    })
-            };
-
-            let excl_focus_on_layer = |layer| {
-                layers.layers_on(layer).find_map(|surface| {
-                    if surface.cached_state().keyboard_interactivity
-                        != wlr_layer::KeyboardInteractivity::Exclusive
-                    {
-                        return None;
-                    }
-
-                    if !self.synoik.mapped_layer_surfaces.contains_key(surface) {
-                        return None;
-                    }
-
-                    let surface = surface.wl_surface().clone();
-                    Some(KeyboardFocus::LayerShell { surface })
-                })
-            };
-
-            let on_d_focus_on_layer = |layer| {
-                layers.layers_on(layer).find_map(|surface| {
-                    let is_on_demand_surface =
-                        Some(surface) == self.synoik.layer_shell_on_demand_focus.as_ref();
-                    is_on_demand_surface
-                        .then(|| surface.wl_surface().clone())
-                        .map(|surface| KeyboardFocus::LayerShell { surface })
-                })
-            };
-
-            // Prefer exclusive focus on a layer, then check on-demand focus.
-            let focus_on_layer =
-                |layer| excl_focus_on_layer(layer).or_else(|| on_d_focus_on_layer(layer));
-
-            let is_overview_open = self.synoik.layout.is_overview_open();
-
-            let mut surface = grab_on_layer(Layer::Overlay);
-            // FIXME: we shouldn't prioritize the top layer grabs over regular overlay input or a
-            // fullscreen layout window. This will need tracking in grab() to avoid handing it out
-            // in the first place. Or a better way to structure this code.
-            surface = surface.or_else(|| grab_on_layer(Layer::Top));
-
-            if !is_overview_open {
-                surface = surface.or_else(|| grab_on_layer(Layer::Bottom));
-                surface = surface.or_else(|| grab_on_layer(Layer::Background));
-            }
-
-            surface = surface.or_else(|| focus_on_layer(Layer::Overlay));
-
-            if mon.render_above_top_layer() {
-                surface = surface.or_else(layout_focus);
-                surface = surface.or_else(|| focus_on_layer(Layer::Top));
-                surface = surface.or_else(|| focus_on_layer(Layer::Bottom));
-                surface = surface.or_else(|| focus_on_layer(Layer::Background));
-            } else {
-                surface = surface.or_else(|| focus_on_layer(Layer::Top));
-
-                if is_overview_open {
-                    surface = Some(surface.unwrap_or(KeyboardFocus::Overview));
-                }
-                if self.synoik.layout.is_app_expose_open() {
-                    surface = Some(surface.unwrap_or(KeyboardFocus::AppExpose));
-                }
-
-                surface = surface.or_else(|| on_d_focus_on_layer(Layer::Bottom));
-                surface = surface.or_else(|| on_d_focus_on_layer(Layer::Background));
-                surface = surface.or_else(layout_focus);
-
-                // Bottom and background layers can only receive exclusive focus when there are no
-                // layout windows.
-                surface = surface.or_else(|| excl_focus_on_layer(Layer::Bottom));
-                surface = surface.or_else(|| excl_focus_on_layer(Layer::Background));
-            }
-
-            surface.unwrap_or(KeyboardFocus::Layout { surface: None })
-        } else {
-            KeyboardFocus::Layout { surface: None }
-        };
+        let focus = self.synoik.wanted_keyboard_focus();
 
         // A workspace switch holds its focus change until the animation finishes.
         //
@@ -10130,6 +10001,24 @@ impl Synoik {
         }
     }
 
+    /// Publish the settings' style, and make room for the panel if its height moved with it.
+    pub fn publish_style(&mut self) {
+        let height = crate::ui::panel::panel_height();
+        self.gnome_settings.publish_style();
+        if crate::ui::panel::panel_height() != height {
+            let outputs: Vec<_> = self.global_space.outputs().cloned().collect();
+            for output in outputs {
+                self.reserved_space_changed(&output);
+            }
+        }
+    }
+
+    /// The room that the panel and layer surfaces reserve on `output` may have changed.
+    pub fn reserved_space_changed(&mut self, output: &Output) {
+        self.layout.update_output_size(output);
+        self.queue_redraw(output);
+    }
+
     pub fn output_resized(&mut self, output: &Output) {
         let output_size = output_size(output);
         let scale = output.current_scale();
@@ -10347,6 +10236,137 @@ impl Synoik {
         Some((output, pos_within_output))
     }
 
+    /// What should have the keyboard now. Clients' popup grabs are handed out by the same answer
+    /// (`XdgShellHandler::grab`). A workspace switch delays the change, which is
+    /// [`State::update_keyboard_focus`]'s business.
+    pub fn wanted_keyboard_focus(&self) -> KeyboardFocus {
+        if self.exit_confirm_dialog.is_open() {
+            KeyboardFocus::ExitConfirmDialog
+        } else if self.run_dialog.is_open() {
+            KeyboardFocus::RunDialog
+        } else if let Some(kind) = self.top_message_dialog() {
+            match kind {
+                crate::ui::message_dialog::MessageDialogKind::EndSession => {
+                    KeyboardFocus::EndSessionDialog
+                }
+                crate::ui::message_dialog::MessageDialogKind::KbdA11y => {
+                    KeyboardFocus::KbdA11yDialog
+                }
+            }
+        } else if self.is_locked() {
+            KeyboardFocus::LockScreen {
+                surface: self.lock_surface_focus(),
+            }
+        } else if self.polkit_is_open() {
+            KeyboardFocus::PolkitDialog
+        } else if self.network_secret_is_open() {
+            KeyboardFocus::NetworkSecretDialog
+        } else if self.screenshot_ui.is_open() {
+            KeyboardFocus::ScreenshotUi
+        } else if self.switcher.is_open() {
+            KeyboardFocus::Switcher
+        } else if self.panel_popover.takes_key_focus() {
+            KeyboardFocus::Popover
+        } else if let Some(output) = self.layout.active_output() {
+            let mon = self.layout.monitor_for_output(output).unwrap();
+            let layers = layer_map_for_output(output);
+
+            // Explicitly check for layer-shell popup grabs here, our keyboard focus will stay on
+            // the root layer surface while it has grabs.
+            let layer_grab = self.popup_grab.as_ref().and_then(|g| {
+                layers
+                    .layer_for_surface(&g.root, WindowSurfaceType::TOPLEVEL)
+                    .filter(|l| !self.is_layer_surface_inert(l, l.layer()))
+                    .and_then(|l| l.can_receive_keyboard_focus().then(|| (&g.root, l.layer())))
+            });
+            let grab_on_layer = |layer: Layer| {
+                layer_grab
+                    .and_then(move |(s, l)| if l == layer { Some(s.clone()) } else { None })
+                    .map(|surface| KeyboardFocus::LayerShell { surface })
+            };
+
+            let layout_focus = || {
+                self.layout
+                    .focus()
+                    .map(|win| win.toplevel().wl_surface().clone())
+                    .map(|surface| KeyboardFocus::Layout {
+                        surface: Some(surface),
+                    })
+            };
+
+            let excl_focus_on_layer = |layer| {
+                layers.layers_on(layer).find_map(|surface| {
+                    if surface.cached_state().keyboard_interactivity
+                        != wlr_layer::KeyboardInteractivity::Exclusive
+                    {
+                        return None;
+                    }
+
+                    if !self.mapped_layer_surfaces.contains_key(surface) {
+                        return None;
+                    }
+
+                    let surface = surface.wl_surface().clone();
+                    Some(KeyboardFocus::LayerShell { surface })
+                })
+            };
+
+            let on_d_focus_on_layer = |layer| {
+                layers.layers_on(layer).find_map(|surface| {
+                    let is_on_demand_surface =
+                        Some(surface) == self.layer_shell_on_demand_focus.as_ref();
+                    is_on_demand_surface
+                        .then(|| surface.wl_surface().clone())
+                        .map(|surface| KeyboardFocus::LayerShell { surface })
+                })
+            };
+
+            // Prefer exclusive focus on a layer, then check on-demand focus.
+            let focus_on_layer =
+                |layer| excl_focus_on_layer(layer).or_else(|| on_d_focus_on_layer(layer));
+
+            let mut surface = grab_on_layer(Layer::Overlay);
+            // FIXME: we shouldn't prioritize the top layer grabs over regular overlay input or a
+            // fullscreen layout window. This will need tracking in grab() to avoid handing it out
+            // in the first place. Or a better way to structure this code.
+            surface = surface.or_else(|| grab_on_layer(Layer::Top));
+
+            surface = surface.or_else(|| grab_on_layer(Layer::Bottom));
+            surface = surface.or_else(|| grab_on_layer(Layer::Background));
+
+            surface = surface.or_else(|| focus_on_layer(Layer::Overlay));
+
+            if mon.render_above_top_layer() {
+                surface = surface.or_else(layout_focus);
+                surface = surface.or_else(|| focus_on_layer(Layer::Top));
+                surface = surface.or_else(|| focus_on_layer(Layer::Bottom));
+                surface = surface.or_else(|| focus_on_layer(Layer::Background));
+            } else {
+                surface = surface.or_else(|| focus_on_layer(Layer::Top));
+
+                if self.layout.is_overview_open() {
+                    surface = Some(surface.unwrap_or(KeyboardFocus::Overview));
+                }
+                if self.layout.is_app_expose_open() {
+                    surface = Some(surface.unwrap_or(KeyboardFocus::AppExpose));
+                }
+
+                surface = surface.or_else(|| on_d_focus_on_layer(Layer::Bottom));
+                surface = surface.or_else(|| on_d_focus_on_layer(Layer::Background));
+                surface = surface.or_else(layout_focus);
+
+                // Bottom and background layers can only receive exclusive focus when there are no
+                // layout windows.
+                surface = surface.or_else(|| excl_focus_on_layer(Layer::Bottom));
+                surface = surface.or_else(|| excl_focus_on_layer(Layer::Background));
+            }
+
+            surface.unwrap_or(KeyboardFocus::Layout { surface: None })
+        } else {
+            KeyboardFocus::Layout { surface: None }
+        }
+    }
+
     /// [`Self::output_under`] for the shell chrome that sits below the `Overlay` layer — the
     /// panel, its popovers, the banner, the dock and the overview's widgets. `None` where an
     /// `Overlay` surface covers the point, so what is not on top is neither hovered nor pressed.
@@ -10376,7 +10396,7 @@ impl Synoik {
         let layers = layer_map_for_output(output);
         let under = layers.layers_on(layer).any(|surface| {
             self.mapped_layer_surfaces.contains_key(surface)
-                && !self.is_layer_surface_hidden(surface, layer)
+                && !self.is_layer_surface_inert(surface, layer)
                 && layers.layer_geometry(surface).is_some_and(|geo| {
                     surface
                         .surface_under(pos_within_output - geo.loc.to_f64(), WindowSurfaceType::ALL)
@@ -10406,20 +10426,33 @@ impl Synoik {
                 != wlr_layer::KeyboardInteractivity::Exclusive
     }
 
-    /// Whether a mapped layer surface is out of the way of the overview or App Exposé. It takes
-    /// neither the pointer nor the keyboard from the moment they start to open.
-    pub fn is_layer_surface_hidden(&self, surface: &LayerSurface, layer: Layer) -> bool {
-        (self.layout.is_overview_open() || self.layout.is_app_expose_open())
-            && Self::fades_in_shell_view(surface, layer)
+    /// Whether the overview or App Exposé is open, as far as input goes: from the moment it starts
+    /// to open until it starts to close.
+    pub fn is_shell_view_open(&self) -> bool {
+        self.layout.is_overview_open() || self.layout.is_app_expose_open()
     }
 
-    /// The drawn half of [`Self::is_layer_surface_hidden`], which follows the animation.
+    /// Whether a mapped layer surface takes neither the pointer nor the keyboard because of the
+    /// overview or App Exposé. The layers under the windows are part of the desktop: the overview
+    /// draws them small, with their workspaces, and App Exposé covers them.
+    pub fn is_layer_surface_inert(&self, surface: &LayerSurface, layer: Layer) -> bool {
+        self.is_shell_view_open()
+            && (matches!(layer, Layer::Bottom | Layer::Background)
+                || Self::fades_in_shell_view(surface, layer))
+    }
+
+    /// How a bar fades: with the overview and App Exposé as they open, and away as the view moves
+    /// onto a fullscreen window. The window covers the bar at rest, but a moving view draws it on
+    /// top, where it would flash.
     fn layer_surface_alpha(&self, surface: &LayerSurface, layer: Layer, output: &Output) -> f32 {
-        if Self::fades_in_shell_view(surface, layer) {
-            (1. - self.shell_view_progress(output)).clamp(0., 1.) as f32
-        } else {
-            1.
+        if !Self::fades_in_shell_view(surface, layer) {
+            return 1.;
         }
+        let fullscreen = self
+            .layout
+            .monitor_for_output(output)
+            .map_or(0., |mon| mon.fullscreen_fraction());
+        ((1. - self.shell_view_progress(output)) * (1. - fullscreen)).clamp(0., 1.) as f32
     }
 
     /// How far the top panel is slid off the top of `output`: 0 fully down, 1 fully gone over a
@@ -10724,7 +10757,7 @@ impl Synoik {
         output: &Output,
         pos_within_output: Point<f64, Logical>,
     ) -> bool {
-        if self.layout.is_overview_open() {
+        if self.is_shell_view_open() {
             return false;
         }
 
@@ -10771,14 +10804,30 @@ impl Synoik {
         output: &Output,
         pos_within_output: Point<f64, Logical>,
     ) -> bool {
-        if self.layout.peek_takes_pointer(output, pos_within_output) {
-            return true;
-        }
+        self.layout.peek_takes_pointer(output, pos_within_output)
+            || self.dock_hit(output, pos_within_output).is_some()
+    }
 
-        self.dock_owns_dash(output)
-            && self
-                .dash_area(output)
-                .is_some_and(|area| area.contains(pos_within_output))
+    /// What the dock has at `pos_within_output`. It is only its pill, and only the urgent icons
+    /// while it pokes: the rest of its area shows what is beneath.
+    pub fn dock_hit(
+        &self,
+        output: &Output,
+        pos_within_output: Point<f64, Logical>,
+    ) -> Option<crate::ui::dash::DashHit> {
+        if !self.dock_owns_dash(output) {
+            return None;
+        }
+        let hit = self
+            .dash
+            .hit_test(pos_within_output, self.dash_area(output)?)?;
+        self.dash.filter_poke(hit, self.dock.is_poking_on(output))
+    }
+
+    fn is_panel_under(&self, output: &Output, pos_within_output: Point<f64, Logical>) -> bool {
+        self.layout.is_gnome_mode()
+            && self.panel_takes_input_on(output)
+            && pos_within_output.y < crate::ui::panel::panel_height()
     }
 
     /// Returns the workspace under the position to be activated.
@@ -11056,6 +11105,7 @@ impl Synoik {
         // consistent with the visuals.
 
         if self.osk_contains(pos) {
+            rv.shell_chrome = true;
             return rv;
         }
 
@@ -11065,6 +11115,7 @@ impl Synoik {
             || self.polkit_is_open()
             || self.network_secret_is_open()
         {
+            rv.shell_chrome = true;
             return rv;
         } else if self.is_locked() {
             let Some(state) = self.output_state.get(output) else {
@@ -11104,6 +11155,7 @@ impl Synoik {
             // (`switcherPopup.js:122-168`), so this is `is_open`, not `is_visible`.
             //
             // [`POPUP_DELAY`]: crate::ui::switcher::POPUP_DELAY
+            rv.shell_chrome = true;
             return rv;
         }
 
@@ -11120,6 +11172,16 @@ impl Synoik {
                 .notification_banner
                 .pointer_inside(output, pos_within_output)
         {
+            rv.shell_chrome = true;
+            return rv;
+        }
+
+        // The panel and the dock are drawn above everything but the `Overlay` layer.
+        if !overlay_covers
+            && (self.is_panel_under(output, pos_within_output)
+                || self.dock_hit(output, pos_within_output).is_some())
+        {
+            rv.shell_chrome = true;
             return rv;
         }
 
@@ -11134,6 +11196,7 @@ impl Synoik {
                 .and_then(|l| self.dash.hit_test(pos_within_output, l.dash))
                 .is_some()
         {
+            rv.shell_chrome = true;
             return rv;
         }
 
@@ -11144,7 +11207,7 @@ impl Synoik {
                 .rev()
                 .find_map(|layer_surface| {
                     self.mapped_layer_surfaces.get(layer_surface)?;
-                    if self.is_layer_surface_hidden(layer_surface, layer) {
+                    if self.is_layer_surface_inert(layer_surface, layer) {
                         return None;
                     }
 
@@ -11156,8 +11219,7 @@ impl Synoik {
                         let mon = self.layout.monitor_for_output(output)?;
                         let (_, geo) = mon.workspace_under(pos_within_output)?;
                         layer_pos_within_output += geo.loc;
-                        // Don't need to deal with zoom here because in the overview background and
-                        // bottom layers don't receive input.
+                        // No zoom to deal with: these layers are inert in the overview.
                     }
 
                     let surface_type = if popup {
@@ -11210,12 +11272,12 @@ impl Synoik {
                 .map(mapped_hit_data)
         };
 
-        // Chrome the shell draws over the live desktop — a peeked thumbnail strip, the dock's
-        // dash — takes the pointer where it covers. It resolves to nothing rather than to a
-        // window, and it *stops* the chain: the background and bottom layers behind it are
-        // covered too. Its own clicks and hover are handled in the input path.
-        let desktop_chrome = || {
-            self.is_desktop_chrome_under(output, pos_within_output)
+        // A peeked thumbnail strip takes the pointer where it covers. It resolves to nothing
+        // rather than to a window, and it *stops* the chain: the background and bottom layers
+        // behind it are covered too. Its own clicks and hover are handled in the input path.
+        let peeked_strip = || {
+            self.layout
+                .peek_takes_pointer(output, pos_within_output)
                 .then_some((None, (None, None)))
         };
 
@@ -11224,14 +11286,12 @@ impl Synoik {
         let mut under =
             layer_popup_under(Layer::Overlay).or_else(|| layer_toplevel_under(Layer::Overlay));
 
-        let is_overview_open = self.layout.is_overview_open();
-
         // When rendering above the top layer, we put the regular monitor elements first.
         // Otherwise, we will render all layer-shell pop-ups and the top layer on top.
         if mon.render_above_top_layer() {
             under = under
                 .or_else(interactive_moved_window_under)
-                .or_else(desktop_chrome)
+                .or_else(peeked_strip)
                 .or_else(window_under)
                 .or_else(|| layer_popup_under(Layer::Top))
                 .or_else(|| layer_toplevel_under(Layer::Top))
@@ -11244,21 +11304,14 @@ impl Synoik {
                 .or_else(|| layer_popup_under(Layer::Top))
                 .or_else(|| layer_toplevel_under(Layer::Top));
 
-            under = under.or_else(interactive_moved_window_under);
-
-            if !is_overview_open {
-                under = under
-                    .or_else(|| layer_popup_under(Layer::Bottom))
-                    .or_else(|| layer_popup_under(Layer::Background));
-            }
-
-            under = under.or_else(desktop_chrome).or_else(window_under);
-
-            if !is_overview_open {
-                under = under
-                    .or_else(|| layer_toplevel_under(Layer::Bottom))
-                    .or_else(|| layer_toplevel_under(Layer::Background));
-            }
+            under = under
+                .or_else(interactive_moved_window_under)
+                .or_else(|| layer_popup_under(Layer::Bottom))
+                .or_else(|| layer_popup_under(Layer::Background))
+                .or_else(peeked_strip)
+                .or_else(window_under)
+                .or_else(|| layer_toplevel_under(Layer::Bottom))
+                .or_else(|| layer_toplevel_under(Layer::Background));
         }
 
         let Some((mut surface_and_pos, (window, layer))) = under else {
@@ -14186,7 +14239,8 @@ impl Synoik {
             // they fade with the search like everything else here), but drawn in
             // screen pixels — the workspace zoom is baked into the previews'
             // allocations there, not applied to them.
-            {
+            // App Exposé has drawn its own above.
+            if mon.app_expose_progress().is_none() {
                 let overlays = self.preview_overlays_for(mon);
                 for element in self.preview_chrome.render(
                     ctx.renderer,

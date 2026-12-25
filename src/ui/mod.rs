@@ -102,7 +102,7 @@ pub const BASE_FONT_PT: f64 = 11.;
 /// Private on purpose: callers wanting 1em text pass [`BASE_FONT_PT`] to [`pt_to_px`], which
 /// applies this base. Passing *this* there applied the user's size twice.
 fn base_font_pt() -> f64 {
-    f64::from_bits(BASE_FONT_PT_BITS.load(std::sync::atomic::Ordering::Relaxed))
+    style_state::base_font_pt()
 }
 
 /// Publish the realized base font — size and family — re-baking the UI if either moved. A
@@ -115,26 +115,11 @@ fn base_font_pt() -> f64 {
 /// updates it optimistically before the gsettings echo), and a comparison against it swallowed
 /// every menu-driven Large Text flip.
 pub fn publish_base_font(pt: f64, family: &str) {
-    let size_changed = store_base_font_pt(&BASE_FONT_PT_BITS, pt);
+    let size_changed = style_state::set_base_font_pt(pt);
     let family_changed = synoik_vk::text::set_sans_family(family);
     if size_changed || family_changed {
         style_state::bump_generation();
     }
-}
-
-/// The size half of [`publish_base_font`], against an explicit cell: returns whether the
-/// base actually changed, i.e. whether a generation bump is owed.
-///
-/// Split out so the tests can exercise it without touching the process-wide cell. They
-/// cannot: `pt_to_px` is read from inside every widget's bake, so a test that moved the
-/// real base would change what a *concurrently running* test measures — which it did,
-/// as an occasional extra bake in `a_container_fade_reuses_one_pill_bake`.
-fn store_base_font_pt(cell: &std::sync::atomic::AtomicU64, pt: f64) -> bool {
-    if pt.to_bits() == cell.load(std::sync::atomic::Ordering::Relaxed) {
-        return false;
-    }
-    cell.store(pt.to_bits(), std::sync::atomic::Ordering::Relaxed);
-    true
 }
 
 /// Bumped whenever something changes what every widget would draw: the base font, or High
@@ -163,8 +148,8 @@ pub fn publish_high_contrast(on: bool) {
 }
 
 /// The process-wide style state. Under test it is per thread instead: every test runs its
-/// compositor on its own thread, and a test turning High Contrast on (or bumping the generation)
-/// must not recolour or re-bake the tests running beside it.
+/// compositor on its own thread, and a test turning High Contrast or Large Text on (or bumping the
+/// generation) must not recolour, resize or re-bake the tests running beside it.
 #[cfg(not(test))]
 mod style_state {
     use std::sync::atomic::Ordering::Relaxed;
@@ -172,6 +157,15 @@ mod style_state {
 
     static GENERATION: AtomicU64 = AtomicU64::new(0);
     static HIGH_CONTRAST: AtomicBool = AtomicBool::new(false);
+    static BASE_FONT_PT_BITS: AtomicU64 = AtomicU64::new(super::BASE_FONT_PT.to_bits());
+
+    pub fn base_font_pt() -> f64 {
+        f64::from_bits(BASE_FONT_PT_BITS.load(Relaxed))
+    }
+    /// Whether it changed.
+    pub fn set_base_font_pt(pt: f64) -> bool {
+        BASE_FONT_PT_BITS.swap(pt.to_bits(), Relaxed) != pt.to_bits()
+    }
 
     pub fn generation() -> u64 {
         GENERATION.load(Relaxed)
@@ -195,6 +189,14 @@ mod style_state {
     thread_local! {
         static GENERATION: Cell<u64> = const { Cell::new(0) };
         static HIGH_CONTRAST: Cell<bool> = const { Cell::new(false) };
+        static BASE_FONT_PT: Cell<f64> = const { Cell::new(super::BASE_FONT_PT) };
+    }
+
+    pub fn base_font_pt() -> f64 {
+        BASE_FONT_PT.get()
+    }
+    pub fn set_base_font_pt(pt: f64) -> bool {
+        BASE_FONT_PT.replace(pt).to_bits() != pt.to_bits()
     }
 
     pub fn generation() -> u64 {
@@ -210,9 +212,6 @@ mod style_state {
         HIGH_CONTRAST.replace(on) != on
     }
 }
-
-static BASE_FONT_PT_BITS: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(BASE_FONT_PT.to_bits());
 
 /// Convert a GNOME point size (the `%`-placeholder size in the style reference — e.g.
 /// `%heading` is 11pt, `%title_3` is 15pt, `%caption` is 9pt) into our logical
@@ -301,12 +300,9 @@ mod tests {
     /// bump nothing, or every settings notification would re-bake the whole UI.
     #[test]
     fn only_a_real_base_change_owes_a_style_generation() {
-        let cell = std::sync::atomic::AtomicU64::new(BASE_FONT_PT.to_bits());
-        assert!(!store_base_font_pt(&cell, BASE_FONT_PT));
-        assert!(store_base_font_pt(&cell, 12.));
-        assert!(!store_base_font_pt(&cell, 12.));
-        assert!(close(f64::from_bits(cell.load(Relaxed)), 12.));
+        assert!(!style_state::set_base_font_pt(BASE_FONT_PT));
+        assert!(style_state::set_base_font_pt(12.));
+        assert!(!style_state::set_base_font_pt(12.));
+        assert!(close(base_font_pt(), 12.));
     }
-
-    use std::sync::atomic::Ordering::Relaxed;
 }

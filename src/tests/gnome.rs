@@ -37570,7 +37570,7 @@ fn a_window_moved_to_the_third_desktop_comes_back_to_the_third_desktop() {
 /// App "a" (a dash favorite) maps a window on the second desktop while another window holds
 /// focus on the first — mapping where the user is not looking is what marks it urgent. Returns
 /// the session objects, which must outlive the window, the client, and the focus holder's surface.
-fn map_an_urgent_window(f: &mut Fixture) -> (impl Sized, ClientId, WlSurface) {
+pub(super) fn map_an_urgent_window(f: &mut Fixture) -> (impl Sized, ClientId, WlSurface) {
     f.add_output(1, (1280, 720));
     // The catalog is keyed by desktop id; a toplevel `app_id` of "a" resolves through
     // `lookup_desktop_wmclass` to "a.desktop".

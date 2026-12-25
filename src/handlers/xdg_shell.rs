@@ -33,7 +33,7 @@ use smithay::wayland::dmabuf::get_dmabuf;
 use smithay::wayland::drm_syncobj::DrmSyncobjCachedState;
 use smithay::wayland::input_method::InputMethodSeat;
 use smithay::wayland::shell::kde::decoration::{KdeDecorationHandler, KdeDecorationState};
-use smithay::wayland::shell::wlr_layer::{self, Layer};
+use smithay::wayland::shell::wlr_layer::Layer;
 use smithay::wayland::shell::xdg::decoration::XdgDecorationHandler;
 use smithay::wayland::shell::xdg::{
     PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
@@ -59,7 +59,7 @@ use crate::protocols::raw::xdg_session_management::v1::server::xdg_session_manag
 use crate::protocols::raw::xdg_session_management::v1::server::xdg_toplevel_session_v1::XdgToplevelSessionV1;
 use crate::protocols::session_management::RestoreSlot;
 use crate::session_state::{ToplevelRecord, WindowState};
-use crate::synoik::{CastTarget, PopupGrabState, State};
+use crate::synoik::{CastTarget, KeyboardFocus, PopupGrabState, State};
 use crate::ui::window_menu::WindowMenuAnchor;
 use crate::utils::transaction::Transaction;
 use crate::utils::{
@@ -351,70 +351,27 @@ impl XdgShellHandler for State {
             return;
         };
 
-        // We need to hand out the grab in a way consistent with what update_keyboard_focus()
-        // thinks the current focus is, otherwise it will desync and cause weird issues with
-        // keyboard focus being at the wrong place.
-        if self.synoik.exit_confirm_dialog.is_open() {
-            trace!("ignoring popup grab because the exit confirm dialog is open");
-            let _ = PopupManager::dismiss_popup(&root, &popup);
-            return;
-        } else if self.synoik.is_locked() {
-            if Some(&root) != self.synoik.lock_surface_focus().as_ref() {
-                trace!("ignoring popup grab because the session is locked");
-                let _ = PopupManager::dismiss_popup(&root, &popup);
-                return;
-            }
-        } else if self.synoik.screenshot_ui.is_open() {
-            trace!("ignoring popup grab because the screenshot UI is open");
-            let _ = PopupManager::dismiss_popup(&root, &popup);
-            return;
-        } else if let Some(output) = self.synoik.layout.active_output() {
-            let layers = layer_map_for_output(output);
-
-            if let Some(layer) = layers.layer_for_surface(&root, WindowSurfaceType::TOPLEVEL) {
-                if self.synoik.is_layer_surface_hidden(layer, layer.layer()) {
-                    trace!("ignoring popup grab because the overview hides its layer surface");
-                    let _ = PopupManager::dismiss_popup(&root, &popup);
-                    return;
-                }
-            } else {
-                // This is a grab for a regular window; check that there's no layer surface with a
-                // higher input priority.
-
-                if layers.layers_on(Layer::Overlay).any(|l| {
-                    (l.cached_state().keyboard_interactivity
-                        == wlr_layer::KeyboardInteractivity::Exclusive
-                        || Some(l) == self.synoik.layer_shell_on_demand_focus.as_ref())
-                        && self.synoik.mapped_layer_surfaces.contains_key(l)
-                }) {
-                    trace!("ignoring toplevel popup grab because the overlay layer has focus");
-                    let _ = PopupManager::dismiss_popup(&root, &popup);
-                    return;
-                }
-
-                let mon = self.synoik.layout.monitor_for_output(output).unwrap();
-                if !mon.render_above_top_layer()
-                    && layers.layers_on(Layer::Top).any(|l| {
-                        (l.cached_state().keyboard_interactivity
-                            == wlr_layer::KeyboardInteractivity::Exclusive
-                            || Some(l) == self.synoik.layer_shell_on_demand_focus.as_ref())
-                            && self.synoik.mapped_layer_surfaces.contains_key(l)
+        // Handed out by the same answer the keyboard goes by. A grab whose root is not the focus
+        // would never see the focus change that ends it.
+        let focus = self.synoik.wanted_keyboard_focus();
+        let allowed = focus.surface() == Some(&root)
+            || match focus {
+                // A layer surface may have its menu without the keyboard, wherever clients or the
+                // overview have the input.
+                KeyboardFocus::Layout { .. }
+                | KeyboardFocus::LayerShell { .. }
+                | KeyboardFocus::Overview
+                | KeyboardFocus::AppExpose => {
+                    self.synoik.layout.active_output().is_some_and(|output| {
+                        layer_map_for_output(output)
+                            .layer_for_surface(&root, WindowSurfaceType::TOPLEVEL)
+                            .is_some_and(|l| !self.synoik.is_layer_surface_inert(l, l.layer()))
                     })
-                {
-                    trace!("ignoring toplevel popup grab because the top layer has focus");
-                    let _ = PopupManager::dismiss_popup(&root, &popup);
-                    return;
                 }
-
-                let layout_focus = self.synoik.layout.focus();
-                if Some(&root) != layout_focus.map(|win| win.toplevel().wl_surface()) {
-                    trace!("ignoring toplevel popup grab because another window has focus");
-                    let _ = PopupManager::dismiss_popup(&root, &popup);
-                    return;
-                }
-            }
-        } else {
-            trace!("ignoring popup grab because no output is active");
+                _ => false,
+            };
+        if !allowed {
+            trace!("ignoring popup grab: its root would not have the input, {focus:?} does");
             let _ = PopupManager::dismiss_popup(&root, &popup);
             return;
         }

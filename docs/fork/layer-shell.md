@@ -15,19 +15,25 @@ and `vulkan_*layer*` in `src/tests/vulkan_render.rs`.
 
 Front to back: lock screen, modal dialogs, screenshot UI, switcher, OSD, **`Overlay`**, our panel and
 its popovers, notification banner, dock, the overview's controls, **`Top`**, windows, **`Bottom`**,
-**`Background`**. Over a fullscreen window, `Top` drops below the windows.
+**`Background`**. The previews of the overview and App Exposé, their close buttons and the thumbnail
+strip count as windows here: they are below `Top`. Over a fullscreen window, `Top` drops below the
+windows.
 
 - **`Overlay` covers all the shell's resting chrome**, because that is what the layer means: an area
   selector has to reach the panel. The input half is `Synoik::chrome_under` — every pointer path that
   tests panel, popover, banner, dock or overview widgets goes through it rather than `output_under`,
   so chrome is never visible but dead, or covered but live. A new chrome hit test must do the same.
+- **Below `Overlay` too, what is drawn on top takes the pointer.** `Synoik::contents_under` stops at the
+  panel and the dock before it asks a `Top` surface, and a preview or its close button gives way to one
+  (`Synoik::is_sticky_obscured_under`).
 - An open popover still holds the pointer. A press on an `Overlay` surface over it closes it.
 
 ## Space at the top
 
 Our panel's strut goes to the layer map (`LayerMap::set_reserved_top`, from `compute_working_area`),
 which reserves it before it places anything: a client's top bar sits under the panel, and the
-windows start under the bar. A surface with exclusive zone `-1` gets the whole output, as the
+windows start under the bar. The panel's height follows the font and Large Text, and
+`Synoik::publish_style` moves the strut with it. A surface with exclusive zone `-1` gets the whole output, as the
 protocol requires — a wallpaper has to reach under the panel. The strut does not follow the panel's
 slide over a fullscreen window, or every bar would be reconfigured each time.
 
@@ -35,7 +41,9 @@ slide over a fullscreen window, or every bar would be reconfigured each time.
 
 - **`Top` surfaces fade out as they open**, with the panel's background. From the moment they start
   to open the surfaces are inert: no pointer, no keyboard, and a menu's popup grab ends. Their
-  exclusive zone stays, so nothing reflows.
+  exclusive zone stays, so nothing reflows. A bar behind a fullscreen window stays hidden throughout.
+- **`Bottom` and `Background` surfaces are inert too** (`Synoik::is_layer_surface_inert`). They are the
+  desktop: the overview shows them small with their workspaces, and App Exposé covers them.
 - **A `Top` surface with `Exclusive` keyboard interactivity stays**: it is a launcher or a prompt the
   user is in the middle of. `Overlay` surfaces stay too. An on-demand launcher that should open over
   the overview belongs on `Overlay`.
@@ -45,7 +53,10 @@ slide over a fullscreen window, or every bar would be reconfigured each time.
 - Mapping an on-demand surface focuses it on `Top` and `Overlay` only. The layers under the windows
   are the desktop, and must not take the keyboard from a window.
 - Opening the overview or App Exposé ends on-demand focus, or type-to-search would go to the client.
-- `Exclusive` on `Top` and `Overlay` always wins, as the protocol requires.
+- `Exclusive` on `Overlay` always wins, as the protocol requires. On `Top` it wins unless a fullscreen
+  window covers the layer.
+- A client's popup grab is given only to a surface that has the input, by the same function that places
+  the focus (`Synoik::wanted_keyboard_focus`).
 
 ## No layer rules
 
@@ -54,6 +65,11 @@ There is no per-surface configuration. Blur comes from the client, through
 is a setting of its own.
 
 ## Open
+
+- **`Exclusive` on `Top` under a fullscreen window** gets neither the screen nor the keyboard, and the
+  protocol says it should have the keyboard.
+- **A client's wallpaper is missing from the overview's backdrop, the thumbnails and App Exposé**, which
+  draw GNOME's picture.
 
 - **Never run against real clients.** Wanted: a bar (waybar), a launcher (fuzzel), a region picker
   (slurp), a wallpaper (swaybg) and an on-screen keyboard (wvkbd), at 1× and a fractional scale, on

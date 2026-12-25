@@ -28,7 +28,7 @@ close/zoom/exposé/thumbnail-strip). We keep that and hang GNOME chrome on it.
 - **Workspace thumbnail strip**: `src/layout/thumbnails.rs` — port of `js/ui/workspaceThumbnail.js`
   `ThumbnailsBox`.
 - **Backdrop / per-workspace overview render**: `src/layout/workspace.rs`, `src/synoik.rs`
-  (`backdrop_buffer`, `place_within_backdrop`).
+  (`backdrop_buffer`).
 - **Triggers**: `Action::{ToggleOverview,OpenOverview,CloseOverview}` (`synoik-ipc`/`src/input/mod.rs`),
   the overlay-key (lone Super tap → `ToggleOverview`, mutter `process_special_modifier_key` port,
   `src/input/mod.rs`), the panel **Activities** button (`panel::ROLE_ACTIVITIES`), and the IPC read
@@ -590,9 +590,7 @@ open/close & cross-fade **animation** → largely live-only ([[headless-animatio
     **Divergences:** hit-testing still uses the unscaled slot, so the 5px halo isn't hoverable (GNOME
     leaves on the *scaled* actor, giving it hysteresis); no `_windowCanClose()` gate; the button is
     always on the right (GNOME follows `Meta.prefs_get_button_layout()`).
-    **Still missing from the overlay:** the title caption (`.window-caption`) and the always-visible
-    app icon (`ICON_SIZE` 64, `ICON_OVERLAP` 0.7) — both need a per-window text/app resolution the
-    picker doesn't do yet.
+    The title caption and the app icon are in `app-lifecycle-port.md` §2.5 and §3.4.
   - **The dragged preview shrinks (`81f3946d`).** `dragActorMaxSize: WINDOW_DND_SIZE` (256px,
     `windowPreview.js:14,108`), eased over `SCALE_ANIMATION_TIME` once the drag starts
     (`dnd.js:261-288`). We carried the full picker footprint the whole way, covering the thumbnail

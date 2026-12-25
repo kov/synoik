@@ -10,9 +10,12 @@ use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_lay
     Anchor, KeyboardInteractivity,
 };
 use smithay::utils::Point;
+use synoik_config::Action;
 use wayland_client::protocol::wl_surface::WlSurface;
 
-use super::gnome::{pointer_motion_to, BTN_LEFT};
+use super::gnome::{
+    map_an_urgent_window, map_window_for_app, pointer_motion_to, switcher_apps, BTN_LEFT,
+};
 use super::*;
 use crate::synoik::KeyboardFocus;
 use crate::tests::client::{ClientId, LayerConfigureProps, LayerMargin};
@@ -294,6 +297,18 @@ fn map_layer(
     surface
 }
 
+/// Open the overview, or App Exposé over the focused window's app.
+fn open_shell_view(f: &mut Fixture, app_expose: bool) {
+    if app_expose {
+        f.synoik_state().do_action(Action::ToggleAppExpose, false);
+    } else {
+        f.synoik().layout.open_overview();
+    }
+    f.settle();
+    assert_eq!(f.synoik().layout.is_app_expose_open(), app_expose);
+    assert_eq!(f.synoik().layout.is_overview_open(), !app_expose);
+}
+
 fn on_demand(anchor: Anchor) -> LayerConfigureProps {
     LayerConfigureProps {
         anchor: Some(anchor),
@@ -382,7 +397,7 @@ fn an_overlay_surface_takes_the_pointer_from_the_panel() {
         pointer_motion_to(&mut f, x, y);
         f.settle();
         assert_eq!(f.synoik().panel.hovered_role().is_none(), covers);
-        assert!(f.synoik().pointer_contents.layer.is_some());
+        assert_eq!(f.synoik().pointer_contents.layer.is_some(), covers);
 
         f.pointer_button(BTN_LEFT, ButtonState::Pressed);
         f.pointer_button(BTN_LEFT, ButtonState::Released);
@@ -426,14 +441,22 @@ fn a_press_on_an_overlay_surface_misses_the_popover_beneath() {
 #[test]
 fn opening_the_overview_ends_a_bars_popup_grab() {
     use KeyboardInteractivity::{None as NoKeyboard, OnDemand};
-    for (layer, kb_interactivity, ends) in [
+    for ((layer, kb_interactivity, ends), app_expose) in [
+        (Layer::Background, NoKeyboard, true),
+        (Layer::Bottom, NoKeyboard, true),
+        (Layer::Bottom, OnDemand, true),
         (Layer::Top, NoKeyboard, true),
         (Layer::Top, OnDemand, true),
         (Layer::Overlay, NoKeyboard, false),
-    ] {
+    ]
+    .into_iter()
+    .flat_map(|case| [(case, false), (case, true)])
+    {
         let mut f = Fixture::new();
         f.add_output(1, (1920, 1080));
+        switcher_apps(&mut f);
         let id = f.add_client();
+        map_window_for_app(&mut f, id, "org.example.One");
         let props = LayerConfigureProps {
             anchor: Some(Anchor::Left),
             kb_interactivity: Some(kb_interactivity),
@@ -448,9 +471,14 @@ fn opening_the_overview_ends_a_bars_popup_grab() {
         let grabbed = |f: &mut Fixture| f.synoik().seat.get_pointer().unwrap().is_grabbed();
         assert!(grabbed(&mut f), "precondition: the menu has a grab");
 
-        f.synoik().layout.open_overview();
-        f.settle();
-        assert_eq!(grabbed(&mut f), !ends, "{layer:?} {kb_interactivity:?}");
+        open_shell_view(&mut f, app_expose);
+        let case = format!("{layer:?} {kb_interactivity:?} app_expose={app_expose}");
+        assert_eq!(grabbed(&mut f), !ends, "{case}");
+        let view_has_keyboard = matches!(
+            f.synoik().keyboard_focus,
+            KeyboardFocus::Overview | KeyboardFocus::AppExpose
+        );
+        assert!(view_has_keyboard, "{case}: {:?}", f.synoik().keyboard_focus);
         assert_eq!(f.synoik().popup_grab.is_none(), ends);
     }
 }
@@ -563,5 +591,239 @@ fn a_top_layer_bar_is_inert_in_the_overview() {
         f.synoik().layout.close_overview();
         f.settle();
         assert!(has_pointer(&mut f), "{case}");
+    }
+}
+
+/// App Exposé covers the desktop's own layers, so a press where one of them lies is a press on the
+/// backdrop: it leaves, and the client hears nothing.
+#[test]
+fn a_desktop_layer_is_inert_under_app_expose() {
+    for (layer, touch) in [
+        (Layer::Bottom, false),
+        (Layer::Bottom, true),
+        (Layer::Background, false),
+        (Layer::Background, true),
+    ] {
+        let mut f = Fixture::new();
+        f.add_output(1, (1920, 1080));
+        switcher_apps(&mut f);
+        let id = f.add_client();
+        map_window_for_app(&mut f, id, "org.example.One");
+        let props = LayerConfigureProps {
+            anchor: Some(Anchor::Left | Anchor::Bottom),
+            ..Default::default()
+        };
+        // The seat has touch once a touch device appears, and the fixture has none.
+        f.synoik().seat.add_touch();
+        map_layer(&mut f, id, layer, (200, 200), props);
+        pointer_motion_to(&mut f, 20., 1000.);
+        f.settle();
+        let case = format!("{layer:?} touch={touch}");
+        assert!(f.synoik().pointer_contents.layer.is_some(), "{case}");
+
+        open_shell_view(&mut f, true);
+        assert!(f.synoik().pointer_contents.layer.is_none(), "{case}");
+        if touch {
+            f.touch_down(20., 1000.);
+            f.touch_up();
+        } else {
+            f.pointer_button(BTN_LEFT, ButtonState::Pressed);
+            f.pointer_button(BTN_LEFT, ButtonState::Released);
+        }
+        assert!(!f.synoik().layout.is_app_expose_open(), "{case}");
+    }
+}
+
+/// A `Top` launcher that holds the keyboard is drawn over the previews, so it takes the pointer
+/// from them and from their close buttons.
+#[test]
+fn a_launcher_takes_the_pointer_from_the_previews_beneath() {
+    for app_expose in [false, true] {
+        let mut f = Fixture::new();
+        f.add_output(1, (1920, 1080));
+        switcher_apps(&mut f);
+        let id = f.add_client();
+        let surface = map_window_for_app(&mut f, id, "org.example.One");
+        let window = f.synoik().layout.focus().unwrap().window.clone();
+        open_shell_view(&mut f, app_expose);
+
+        let output = f.synoik_output(1);
+        let preview = |f: &mut Fixture| {
+            let mon = f.synoik().layout.monitor_for_output(&output).unwrap();
+            let rects = mon.preview_rects();
+            let (_, rect, hover) = rects.iter().find(|(id, ..)| *id == window).unwrap();
+            (*rect, *hover)
+        };
+        let (rect, _) = preview(&mut f);
+        let center = rect.loc + rect.size.downscale(2.).to_point();
+        pointer_motion_to(&mut f, center.x, center.y);
+        f.settle();
+        assert!(preview(&mut f).1 > 0., "precondition: the preview is lit");
+
+        let props = LayerConfigureProps {
+            anchor: Some(Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right),
+            exclusive_zone: Some(-1),
+            kb_interactivity: Some(KeyboardInteractivity::Exclusive),
+            ..Default::default()
+        };
+        map_layer(&mut f, id, Layer::Top, (1920, 1080), props);
+        // The button is live while its overlay still fades, so press before it has.
+        let close = crate::ui::window_preview::close_rect(rect);
+        for target in [close, rect] {
+            let at = target.loc + target.size.downscale(2.).to_point();
+            pointer_motion_to(&mut f, at.x, at.y);
+            f.pointer_button(BTN_LEFT, ButtonState::Pressed);
+            f.pointer_button(BTN_LEFT, ButtonState::Released);
+            f.settle();
+            f.double_roundtrip(id);
+            assert_eq!(f.synoik().layout.is_app_expose_open(), app_expose);
+            assert_eq!(preview(&mut f).1, 0., "app_expose={app_expose}");
+            assert!(f.synoik().pointer_contents.layer.is_some());
+            assert_eq!(f.synoik().preview_close_hovered, None);
+            assert!(!f.client(id).window(&surface).close_requested);
+        }
+    }
+}
+
+/// The dock is drawn over a client's bar on the `Top` layer, so it takes the pointer there.
+#[test]
+fn the_dock_takes_the_pointer_from_a_bar_beneath() {
+    let mut f = Fixture::new();
+    f.add_output(1, (1920, 1080));
+    let id = f.add_client();
+    let props = LayerConfigureProps {
+        anchor: Some(Anchor::Bottom),
+        ..Default::default()
+    };
+    map_layer(&mut f, id, Layer::Top, (1920, 200), props);
+    let output = f.synoik_output(1);
+    pointer_motion_to(&mut f, 960., 1079.);
+    f.settle();
+    assert!(f.synoik().pointer_contents.layer.is_some());
+    for _ in 0..10 {
+        f.pointer_motion(0., 20.);
+    }
+    f.settle();
+    let area = f.synoik().dock.area(&output).expect("the dock is out");
+
+    pointer_motion_to(&mut f, 960., area.loc.y + area.size.h / 2.);
+    f.settle();
+    assert!(f.synoik().pointer_contents.layer.is_none());
+    // Above the dock, and to the side of its pill, the bar still has it.
+    for (x, y) in [(960., 890.), (20., area.loc.y + area.size.h / 2.)] {
+        pointer_motion_to(&mut f, x, y);
+        f.settle();
+        assert!(f.synoik().dock.area(&output).is_some());
+        assert!(f.synoik().pointer_contents.layer.is_some(), "({x}, {y})");
+    }
+}
+
+/// A poking dock draws only the urgent icons, so a bar keeps the rest of the strip.
+#[test]
+fn a_poking_dock_takes_the_pointer_only_where_an_icon_is() {
+    let mut f = Fixture::new();
+    map_an_urgent_window(&mut f);
+    let id = f.add_client();
+    let props = LayerConfigureProps {
+        anchor: Some(Anchor::Bottom),
+        ..Default::default()
+    };
+    map_layer(&mut f, id, Layer::Top, (1920, 200), props);
+    f.synoik().sync_running_apps();
+    f.synoik().sync_dash_favorites();
+    f.synoik().sync_dock_urgency();
+    f.settle();
+
+    let output = f.synoik_output(1);
+    assert!(f.synoik().dock.is_poking_on(&output));
+    let area = f.synoik().dash_area(&output).unwrap();
+    let icon = f.synoik().dash.tile_center(0, area).unwrap();
+    for (x, covered) in [(icon.x, true), (20., false)] {
+        pointer_motion_to(&mut f, x, icon.y);
+        f.settle();
+        assert_eq!(f.synoik().pointer_contents.layer.is_none(), covered, "{x}");
+    }
+}
+
+/// The shell's chrome is not App Exposé's backdrop: a finger on the panel does not leave it.
+#[test]
+fn a_touch_on_the_panel_does_not_leave_app_expose() {
+    let mut f = Fixture::new();
+    f.add_output(1, (1920, 1080));
+    switcher_apps(&mut f);
+    let id = f.add_client();
+    map_window_for_app(&mut f, id, "org.example.One");
+    f.synoik().seat.add_touch();
+    open_shell_view(&mut f, true);
+    for (y, open) in [(10., true), (1078., false)] {
+        f.touch_down(2., y);
+        f.touch_up();
+        assert_eq!(f.synoik().layout.is_app_expose_open(), open, "y={y}");
+    }
+}
+
+/// A client may ask for its menu's grab after the shell has taken the input. It is refused: focus
+/// would never come back to the window to end it.
+#[test]
+fn a_late_menu_gets_no_grab_from_an_open_shell_view() {
+    for view in [None, Some(false), Some(true)] {
+        let mut f = Fixture::new();
+        f.add_output(1, (1920, 1080));
+        switcher_apps(&mut f);
+        let id = f.add_client();
+        let window = map_window_for_app(&mut f, id, "org.example.One");
+        f.settle();
+        if let Some(app_expose) = view {
+            open_shell_view(&mut f, app_expose);
+        }
+
+        let popup = f.client(id).create_grabbing_window_popup(&window, 100);
+        f.double_roundtrip(id);
+        if view.is_none() {
+            // A dismissed popup never gets the configure that lets it map.
+            f.client(id).map_popup(&popup);
+            f.double_roundtrip(id);
+        }
+        f.settle();
+        let grabbed = f.synoik().seat.get_pointer().unwrap().is_grabbed();
+        assert_eq!(grabbed, view.is_none(), "{view:?}");
+        assert_eq!(f.synoik().popup_grab.is_some(), view.is_none());
+    }
+}
+
+/// Large Text makes the panel taller, and the room it reserves follows at once: for the windows and
+/// for a client's bar.
+#[test]
+fn the_reserved_strip_follows_the_panels_height() {
+    use crate::gnome::A11yToggle;
+    use crate::ui::popover::PopoverAction;
+
+    let mut f = Fixture::new();
+    f.add_output(1, (1920, 1080));
+    let id = f.add_client();
+    let props = LayerConfigureProps {
+        anchor: Some(Anchor::Top | Anchor::Left | Anchor::Right),
+        exclusive_zone: Some(30),
+        ..Default::default()
+    };
+    map_layer(&mut f, id, Layer::Top, (0, 30), props);
+    let before = crate::ui::panel::panel_height();
+
+    let output = f.synoik_output(1);
+    for on in [true, false] {
+        f.synoik_state()
+            .apply_popover_action(PopoverAction::SetA11yToggle {
+                toggle: A11yToggle::LargeText,
+                on,
+            });
+        f.settle();
+        let panel = crate::ui::panel::panel_height();
+        assert_eq!(panel > before, on, "precondition: the panel's height moved");
+        let map = layer_map_for_output(&output);
+        let bar = map.layers().next().unwrap();
+        assert_eq!(f64::from(map.layer_geometry(bar).unwrap().loc.y), panel);
+        drop(map);
+        let area = f.synoik().layout.active_workspace().unwrap().working_area();
+        assert_eq!(area.loc.y, panel + 30.);
     }
 }
