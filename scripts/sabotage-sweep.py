@@ -125,11 +125,20 @@ SABOTAGES = [
     (
         'a game keeps the pointer locked under a prompt',
         'src/synoik.rs',
-        """        self.keyboard_focus.surface() == Some(&self.find_root_shell_surface(surface))
+        """        if self.keyboard_focus.surface() == Some(&root) {
 """,
-        """        self.find_root_shell_surface(surface).is_alive()
+        """        if root.is_alive() {
 """,
         'tests::layer_shell::a_prompt_frees_the_pointer_from_the_game_beneath',
+    ),
+    (
+        'a menu opened beside a prompt gets its keys',
+        'src/handlers/xdg_shell.rs',
+        """            && self.synoik.wanted_keyboard_focus().surface() == Some(&root);
+""",
+        """            && self.synoik.popup_grab.is_some();
+""",
+        'tests::layer_shell::a_menu_opened_beside_a_prompt_does_not_get_its_keys',
     ),
     (
         'a preview closes under the launcher over it',

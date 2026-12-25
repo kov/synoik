@@ -11,7 +11,7 @@ use std::cmp::min;
 use std::collections::HashMap;
 use std::io::Cursor;
 use std::iter::zip;
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::ptr::{self, NonNull};
 use std::rc::Rc;
 use std::time::Duration;
@@ -764,7 +764,7 @@ impl PipeWire {
                         // there is one.
                         match unsafe { attach_memfd(buffer, size) } {
                             Ok(mapping) => {
-                                let fd = mapping.fd;
+                                let fd = i64::from(mapping.fd.as_raw_fd());
                                 assert!(inner.memory_buffers.insert(fd, mapping).is_none());
                             }
                             Err(err) => {
@@ -865,7 +865,7 @@ impl PipeWire {
 
                         let fd = (*spa_data).fd;
                         inner.dmabufs.remove(&fd);
-                        // Dropping the mapping unmaps it; PipeWire owns the fd itself.
+                        // Dropping it unmaps the memory and closes the fd.
                         inner.memory_buffers.remove(&fd);
                     }
                 }
@@ -1575,10 +1575,11 @@ fn make_video_params(
 ///
 /// PipeWire hands us an empty buffer and we own the storage behind it, so the mapping has to live
 /// exactly as long as the `pw_buffer` does — [`remove_buffer`](StreamRef) is what unmaps it. The
-/// fd itself is owned by the `spa_data` after we set it, and PipeWire closes it.
+/// fd is ours too: with `ALLOC_BUFFERS` PipeWire only borrows the one in the `spa_data`, and mutter
+/// closes it itself (`on_stream_remove_buffer`, `meta-screen-cast-stream-src.c`).
 #[derive(Debug)]
 struct MemoryBuffer {
-    fd: i64,
+    fd: OwnedFd,
     ptr: NonNull<u8>,
     len: usize,
     /// Bytes per row, as announced in the buffer's chunk. Carried rather than recomputed so the
@@ -1637,8 +1638,7 @@ unsafe fn attach_memfd(
             "memfd_create failed: {}",
             io::Error::last_os_error()
         );
-        // From here on the fd is ours to close on failure; on success it belongs to the spa_data.
-        let guard = OwnedFd::from_raw_fd(fd);
+        let owned = OwnedFd::from_raw_fd(fd);
 
         ensure!(
             libc::ftruncate(fd, len as libc::off_t) == 0,
@@ -1672,7 +1672,7 @@ unsafe fn attach_memfd(
 
         (*spa_data).type_ = DataType::MemFd.as_raw();
         (*spa_data).flags = SPA_DATA_FLAG_READABLE | SPA_DATA_FLAG_MAPPABLE;
-        (*spa_data).fd = guard.into_raw_fd() as i64;
+        (*spa_data).fd = i64::from(fd);
         (*spa_data).maxsize = len as u32;
         (*spa_data).mapoffset = 0;
         (*spa_data).data = ptr.as_ptr().cast();
@@ -1688,7 +1688,7 @@ unsafe fn attach_memfd(
         );
 
         Ok(MemoryBuffer {
-            fd: (*spa_data).fd,
+            fd: owned,
             ptr,
             len,
             stride,
@@ -2109,6 +2109,37 @@ unsafe fn add_cursor_metadata(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A cast that ends, or changes size, must give back the memory of its frames, which is what an
+    /// open descriptor keeps.
+    #[test]
+    fn a_memory_buffer_closes_its_file() {
+        // SAFETY: these are integers and pointers that may be null, so all zeroes is a valid value.
+        let (mut chunk, mut data, mut spa, mut buffer) = unsafe {
+            (
+                mem::zeroed::<spa_chunk>(),
+                mem::zeroed::<spa_data>(),
+                mem::zeroed::<spa_buffer>(),
+                mem::zeroed::<pw_buffer>(),
+            )
+        };
+        data.type_ = 1 << DataType::MemFd.as_raw();
+        data.chunk = &raw mut chunk;
+        spa.n_datas = 1;
+        spa.datas = &raw mut data;
+        buffer.buffer = &raw mut spa;
+        // SAFETY: `buffer` is live and has one block, with its chunk.
+        let mapping = unsafe { attach_memfd(&raw mut buffer, Size::from((4, 4))) }.unwrap();
+
+        // Found by the file and not by the number, which another test's descriptor may take over.
+        let file = |fd: i64| {
+            let meta = std::fs::metadata(format!("/proc/self/fd/{fd}")).ok()?;
+            Some(std::os::unix::fs::MetadataExt::ino(&meta))
+        };
+        let ours = file(data.fd).unwrap();
+        drop(mapping);
+        assert_ne!(file(data.fd), Some(ours));
+    }
 
     fn a_format_set() -> FormatSet {
         FormatSet::from_iter([

@@ -423,15 +423,24 @@ impl XdgShellHandler for State {
         }
 
         trace!("new grab for root {:?}", root);
-        if can_receive_keyboard_focus {
-            keyboard.set_grab(self, PopupKeyboardGrab::new(&grab), serial);
-        }
         pointer.set_grab(self, PopupPointerGrab::new(&grab), serial, Focus::Keep);
         self.synoik.popup_grab = Some(PopupGrabState {
-            root,
+            root: root.clone(),
             grab,
-            has_keyboard_grab: can_receive_keyboard_focus,
+            has_keyboard_grab: false,
         });
+
+        // The menu gets the keys only if the open menu gives its root the focus. A prompt keeps
+        // them, and nothing would take them back from the grab later, as the focus does not
+        // change.
+        let gets_keyboard = can_receive_keyboard_focus
+            && self.synoik.wanted_keyboard_focus().surface() == Some(&root);
+        let state = self.synoik.popup_grab.as_mut().unwrap();
+        state.has_keyboard_grab = gets_keyboard;
+        if gets_keyboard {
+            let grab = PopupKeyboardGrab::new(&state.grab);
+            keyboard.set_grab(self, grab, serial);
+        }
     }
 
     fn maximize_request(&mut self, toplevel: ToplevelSurface) {

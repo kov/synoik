@@ -16392,8 +16392,28 @@ impl Synoik {
     /// keyboard, as in mutter (`should_constraint_be_enabled`,
     /// `meta-wayland-pointer-constraints.c:462-516`). Otherwise what took the keyboard from it, a
     /// prompt over a game, could not be reached.
+    ///
+    /// A layer surface may never get the keyboard, so it may unless a prompt or the shell has it.
     fn may_constrain_pointer(&self, surface: &WlSurface) -> bool {
-        self.keyboard_focus.surface() == Some(&self.find_root_shell_surface(surface))
+        let root = self.find_root_shell_surface(surface);
+        if self.keyboard_focus.surface() == Some(&root) {
+            return true;
+        }
+        let layer = |surface: &WlSurface| {
+            self.layout.outputs().find_map(|output| {
+                let map = layer_map_for_output(output);
+                let layer = map.layer_for_surface(surface, WindowSurfaceType::TOPLEVEL);
+                layer.cloned()
+            })
+        };
+        let taken = match &self.keyboard_focus {
+            KeyboardFocus::Layout { .. } => false,
+            KeyboardFocus::LayerShell { surface } => {
+                layer(surface).is_some_and(|l| stacking::is_prompt(&l))
+            }
+            _ => true,
+        };
+        !taken && layer(&root).is_some()
     }
 
     /// End a lock or confinement whose window has lost the keyboard.

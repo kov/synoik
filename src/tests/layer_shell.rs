@@ -1002,6 +1002,73 @@ fn a_prompt_takes_the_keyboard_from_a_bars_menu() {
     assert!(f.synoik().popup_grab.is_none());
 }
 
+/// The same with the prompt there first: the menu opens, and the keys stay with the prompt. The
+/// seat is what is asked, since a grab sends keys past `keyboard_focus`.
+#[test]
+fn a_menu_opened_beside_a_prompt_does_not_get_its_keys() {
+    let mut f = Fixture::new();
+    f.add_output(1, (1920, 1080));
+    let id = f.add_client();
+    let bar = map_layer(&mut f, id, Layer::Top, (40, 300), on_demand(Anchor::Left));
+    let props = LayerConfigureProps {
+        kb_interactivity: Some(KeyboardInteractivity::Exclusive),
+        ..Default::default()
+    };
+    map_layer(&mut f, id, Layer::Top, (400, 400), props);
+    f.settle();
+    let prompt = f.synoik().keyboard_focus.surface().cloned().unwrap();
+
+    let popup = f.client(id).create_grabbing_layer_popup(&bar, 100);
+    f.double_roundtrip(id);
+    f.client(id).map_popup(&popup);
+    f.double_roundtrip(id);
+    f.settle();
+    assert!(f.synoik().popup_grab.is_some(), "the menu is open");
+
+    const KEY_A: u32 = 30;
+    f.key_press(KEY_A);
+    f.key_release(KEY_A);
+    f.settle();
+    let keyboard = f.synoik().seat.get_keyboard().unwrap();
+    assert_eq!(keyboard.current_focus(), Some(prompt));
+}
+
+/// A tool that shares the pointer with another machine locks it on a strip that has no keyboard,
+/// and may, as long as no prompt is waiting.
+#[test]
+fn a_layer_surface_locks_the_pointer_without_the_keyboard() {
+    let mut f = Fixture::new();
+    f.add_output(1, (1920, 1080));
+    let id = f.add_client();
+    let props = LayerConfigureProps {
+        anchor: Some(Anchor::Left),
+        ..Default::default()
+    };
+    let strip = map_layer(&mut f, id, Layer::Top, (400, 400), props);
+    pointer_motion_to(&mut f, 100., 540.);
+    f.settle();
+    f.client(id).lock_pointer(&strip);
+    f.double_roundtrip(id);
+    assert!(!pointer_moves(&mut f));
+
+    let props = LayerConfigureProps {
+        anchor: Some(Anchor::Right),
+        kb_interactivity: Some(KeyboardInteractivity::Exclusive),
+        ..Default::default()
+    };
+    map_layer(&mut f, id, Layer::Top, (400, 400), props);
+    assert!(pointer_moves(&mut f));
+}
+
+/// Whether the pointer moves when the mouse does, and so is not locked.
+fn pointer_moves(f: &mut Fixture) -> bool {
+    let at = |f: &mut Fixture| f.synoik().seat.get_pointer().unwrap().current_location();
+    let before = at(f);
+    f.pointer_motion(5., 0.);
+    f.settle();
+    at(f) != before
+}
+
 /// A game locks the pointer only while it has the keyboard, as in mutter
 /// (`should_constraint_be_enabled`, `meta-wayland-pointer-constraints.c:462`). Otherwise a prompt
 /// over it could not be reached.
@@ -1015,14 +1082,10 @@ fn a_prompt_frees_the_pointer_from_the_game_beneath() {
     f.settle();
     f.client(id).lock_pointer(&window);
     f.double_roundtrip(id);
-    let moves = |f: &mut Fixture| {
-        let at = |f: &mut Fixture| f.synoik().seat.get_pointer().unwrap().current_location();
-        let before = at(f);
-        f.pointer_motion(5., 0.);
-        f.settle();
-        at(f) != before
-    };
-    assert!(!moves(&mut f), "precondition: the pointer is locked");
+    assert!(
+        !pointer_moves(&mut f),
+        "precondition: the pointer is locked"
+    );
 
     // Away from the pointer, so the surface beneath it is still the game.
     let props = LayerConfigureProps {
@@ -1032,15 +1095,15 @@ fn a_prompt_frees_the_pointer_from_the_game_beneath() {
     };
     let prompt = map_layer(&mut f, id, Layer::Top, (400, 400), props);
     assert!(f.synoik().pointer_contents.window.is_some());
-    assert!(moves(&mut f));
-    assert!(moves(&mut f), "and it does not lock again");
+    assert!(pointer_moves(&mut f));
+    assert!(pointer_moves(&mut f), "and it does not lock again");
 
     f.client(id).layer(&prompt).attach_null();
     f.client(id).layer(&prompt).commit();
     f.double_roundtrip(id);
     f.settle();
     assert!(
-        !moves(&mut f),
+        !pointer_moves(&mut f),
         "the game has the keyboard, and so the pointer"
     );
 }

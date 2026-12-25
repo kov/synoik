@@ -122,10 +122,12 @@ unsafe extern "system" fn debug_callback(
             VALIDATION_ERRORS.fetch_add(1, Ordering::Relaxed);
         }
 
+        // SAFETY: the layer passes a callback data that is live until we return.
         let message = unsafe { (*data).p_message };
         let message = if message.is_null() {
             Cow::Borrowed("<no message>")
         } else {
+            // SAFETY: not null, so it ends in a NUL and is live until we return.
             unsafe { CStr::from_ptr(message) }.to_string_lossy()
         };
         eprintln!("VULKAN {severity:?} {types:?}: {message}");
@@ -434,6 +436,7 @@ impl Gpu {
         let has = |name: &CStr| {
             avail
                 .iter()
+                // SAFETY: the driver ends the name with a NUL within its fixed array.
                 .any(|e| unsafe { CStr::from_ptr(e.extension_name.as_ptr()) } == name)
         };
         let enabled_cstr: Vec<&CStr> = want.into_iter().filter(|n| has(n)).collect();
@@ -1022,6 +1025,7 @@ fn drm_render_node(instance: &ash::Instance, pd: vk::PhysicalDevice) -> Option<(
     let supported = unsafe { instance.enumerate_device_extension_properties(pd) }
         .ok()?
         .iter()
+        // SAFETY: the driver ends the name with a NUL within its fixed array.
         .any(|e| unsafe { CStr::from_ptr(e.extension_name.as_ptr()) } == ash::ext::physical_device_drm::NAME);
     if !supported {
         return None;
@@ -1079,6 +1083,7 @@ fn graphics_queue_family(instance: &ash::Instance, pd: vk::PhysicalDevice) -> Op
 }
 
 fn device_name(props: &vk::PhysicalDeviceProperties) -> String {
+    // SAFETY: the driver ends the name with a NUL within its fixed array.
     unsafe { CStr::from_ptr(props.device_name.as_ptr()) }
         .to_string_lossy()
         .into_owned()

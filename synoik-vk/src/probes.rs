@@ -31,6 +31,7 @@ fn supports_extension(gpu: &Gpu, name: &str) -> bool {
     let exts = unsafe { gpu.instance.enumerate_device_extension_properties(gpu.phys) };
     let Ok(exts) = exts else { return false };
     exts.iter().any(|e| {
+        // SAFETY: the driver ends the name with a NUL within its fixed array.
         unsafe { CStr::from_ptr(e.extension_name.as_ptr()) }
             .to_str()
             .map(|s| s == name)

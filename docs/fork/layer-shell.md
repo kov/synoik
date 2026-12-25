@@ -63,8 +63,10 @@ slide over a fullscreen window, or every bar would be reconfigured each time.
 - `Exclusive` on `Top` and `Overlay` wins over windows and other surfaces' menus, as the protocol
   requires. The shell's own modes come before it. A prompt on a display that is not in use gets the
   keyboard once the user goes there.
-- A client's lock or confinement of the pointer lasts only while its window has the keyboard, as in
-  mutter, so a prompt over a game can be reached.
+  A menu opened beside a prompt does not get the keys.
+- A window's lock or confinement of the pointer lasts only while it has the keyboard, as in mutter, so a
+  prompt over a game can be reached. A layer surface, which may never get the keyboard, keeps its own
+  unless a prompt or the shell has it.
 - A client's popup grab is given only to a surface that has the input, by the same function that places
   the focus (`Synoik::wanted_keyboard_focus`).
 

@@ -185,6 +185,8 @@ fn spawn_sync(
 
 #[cfg(not(feature = "systemd"))]
 fn do_spawn(command: &OsStr, mut process: Command) -> Option<Child> {
+    // SAFETY: only system calls run between the fork and the exec: nothing there allocates or takes
+    // a lock that another thread may have held at the fork.
     unsafe {
         // Double-fork to avoid having to waitpid the child.
         process.pre_exec(move || {
@@ -254,6 +256,7 @@ mod systemd {
 
         #[cfg(not(target_env = "gnu"))] // musl
         pub fn close_range(first: libc::c_uint, last: libc::c_uint, flags: libc::c_uint) -> i64 {
+            // SAFETY: `close_range` takes three integers. What it closes is the caller's concern.
             unsafe {
                 libc::syscall(
                     libc::SYS_close_range,
