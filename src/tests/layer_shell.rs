@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use insta::assert_snapshot;
 use smithay::backend::input::ButtonState;
-use smithay::desktop::layer_map_for_output;
+use smithay::desktop::{layer_map_for_output, PopupManager};
 use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
 use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::{
     Anchor, KeyboardInteractivity,
@@ -16,7 +16,9 @@ use synoik_config::Action;
 use wayland_client::protocol::wl_surface::WlSurface;
 
 use super::gnome::{
-    map_an_urgent_window, map_window_for_app, pointer_motion_to, switcher_apps, BTN_LEFT,
+    map_an_urgent_window, map_window_for_app, map_window_sized, pointer_motion_to,
+    setup_two_desktops_in_overview, summon_peek, switcher_apps, tap, thumbnail_center, BTN_LEFT,
+    KEY_LEFTMETA, KEY_LEFTSHIFT,
 };
 use super::*;
 use crate::synoik::KeyboardFocus;
@@ -845,4 +847,123 @@ fn the_reserved_strip_follows_the_panels_height() {
         let area = f.synoik().layout.active_workspace().unwrap().working_area();
         assert_eq!(area.loc.y, panel + 30.);
     }
+}
+
+/// A launcher or a password prompt on `Top` holds the keyboard exclusively, so it goes over a
+/// fullscreen window, with the pointer and the keyboard. A bar does not.
+#[test]
+fn a_prompt_goes_over_a_fullscreen_window_and_a_bar_does_not() {
+    use KeyboardInteractivity::{None as NoKeyboard, OnDemand};
+    for (kb_interactivity, over) in [
+        (NoKeyboard, false),
+        (OnDemand, false),
+        (KeyboardInteractivity::Exclusive, true),
+    ] {
+        let mut f = Fixture::new();
+        f.add_output(1, (1920, 1080));
+        let id = f.add_client();
+        let window = map_window_sized(&mut f, id, (800, 600), None);
+        let mapped = f.synoik().layout.focus().unwrap().window.clone();
+        f.synoik().layout.toggle_fullscreen(&mapped);
+        f.double_roundtrip(id);
+        let w = f.client(id).window(&window);
+        w.set_size(1920, 1080);
+        w.ack_last_and_commit();
+        f.double_roundtrip(id);
+        f.settle();
+
+        let props = LayerConfigureProps {
+            kb_interactivity: Some(kb_interactivity),
+            ..Default::default()
+        };
+        let layer = map_layer(&mut f, id, Layer::Top, (400, 400), props);
+        pointer_motion_to(&mut f, 960., 540.);
+        f.settle();
+        assert_eq!(layer_has_keyboard(&mut f), over, "{kb_interactivity:?}");
+        let contents = &f.synoik().pointer_contents;
+        assert_eq!(contents.layer.is_some(), over, "{kb_interactivity:?}");
+        assert_eq!(contents.window.is_none(), over, "{kb_interactivity:?}");
+        // A press must not reach past it to the window, and beside it the window still answers.
+        let at = Point::from((960., 540.));
+        assert_eq!(f.synoik().window_under(at).is_none(), over);
+        assert!(f.synoik().window_under(Point::from((100., 540.))).is_some());
+
+        // The window takes the keyboard back.
+        f.client(id).layer(&layer).attach_null();
+        f.client(id).layer(&layer).commit();
+        f.double_roundtrip(id);
+        f.settle();
+        assert!(!layer_has_keyboard(&mut f));
+    }
+}
+
+/// Of two prompts on one layer, the one on top has the keyboard: it is the one to be seen.
+#[test]
+fn the_prompt_on_top_has_the_keyboard() {
+    let mut f = Fixture::new();
+    f.add_output(1, (1920, 1080));
+    let id = f.add_client();
+    let mut last = None;
+    for _ in 0..2 {
+        let props = LayerConfigureProps {
+            kb_interactivity: Some(KeyboardInteractivity::Exclusive),
+            ..Default::default()
+        };
+        map_layer(&mut f, id, Layer::Top, (400, 400), props);
+        pointer_motion_to(&mut f, 960., 540.);
+        f.settle();
+        let under = f.synoik().pointer_contents.layer.clone().unwrap();
+        let focus = f.synoik().keyboard_focus.surface().cloned();
+        assert_eq!(focus.as_ref(), Some(under.wl_surface()));
+        assert_ne!(last, focus, "precondition: the new one is on top");
+        last = focus;
+    }
+}
+
+/// The peeked strip is drawn over a menu of a desktop widget, so it takes the pointer from it.
+#[test]
+fn the_peeked_strip_takes_the_pointer_from_a_desktop_menu() {
+    let mut f = Fixture::new();
+    f.add_output(1, (1920, 1080));
+    let id = f.add_client();
+    setup_two_desktops_in_overview(&mut f, id);
+    tap(&mut f, KEY_LEFTMETA);
+    f.settle();
+    summon_peek(&mut f);
+    let (x, y) = thumbnail_center(&mut f, 0);
+    f.key_release(KEY_LEFTSHIFT);
+    f.key_release(KEY_LEFTMETA);
+    f.settle();
+
+    let props = LayerConfigureProps {
+        anchor: Some(Anchor::Top | Anchor::Left),
+        exclusive_zone: Some(-1),
+        margin: Some(LayerMargin {
+            top: y as i32,
+            left: x as i32,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let widget = map_layer(&mut f, id, Layer::Bottom, (10, 10), props);
+    let popup = f.client(id).create_grabbing_layer_popup(&widget, 20);
+    f.double_roundtrip(id);
+    f.client(id).map_popup(&popup);
+    f.double_roundtrip(id);
+    f.settle();
+    // Its content is one pixel. Find it.
+    let output = f.synoik_output(1);
+    let map = layer_map_for_output(&output);
+    let bar = map.layers().next().unwrap();
+    let (_, offset) = PopupManager::popups_for_surface(bar.wl_surface())
+        .next()
+        .expect("the menu is up");
+    let at = (map.layer_geometry(bar).unwrap().loc + offset).to_f64() + Point::from((0.5, 0.5));
+    drop(map);
+    assert!(f.synoik().contents_under(at).layer.is_some());
+
+    summon_peek(&mut f);
+    assert!(f.synoik().layout.peek_takes_pointer(&output, at));
+    let under = f.synoik().contents_under(at);
+    assert!(under.layer.is_none() && under.surface.is_none());
 }

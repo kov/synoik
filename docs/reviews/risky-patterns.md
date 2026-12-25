@@ -167,8 +167,11 @@ not get the click, or something invisible does.
 - The preview's close button took clicks ahead of the launcher drawn over it, and the dock lost them to
   the bar drawn under it.
 
-**Closes it:** one owner of the order, which drawing and input both ask. Until there is one, a change to
-the stacking lists every hit test that knows it, and tests the pair with a click.
+- A peeked thumbnail strip was drawn over a desktop widget's menu, and the menu took the click.
+
+**Closes it:** one owner of the order, which drawing and input both ask. For clients' surfaces it is
+`src/stacking.rs`. The shell's own chrome still has an order in `render_inner` and one in `contents_under`:
+a change to it tests the pair with a click.
 
 ## Space taken by one, placed by another
 

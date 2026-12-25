@@ -20,7 +20,9 @@ use smithay::backend::renderer::element::{Element, RenderElement};
 use smithay::backend::renderer::{Bind, Color32F, ExportMem, Frame, Renderer};
 use smithay::output::Output;
 use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
-use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::Anchor;
+use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::{
+    Anchor, KeyboardInteractivity,
+};
 use smithay::utils::{
     Buffer as BufferCoord, Logical, Physical, Point, Rectangle, Scale, Size, Transform,
 };
@@ -17614,4 +17616,42 @@ fn vulkan_a_bar_behind_a_fullscreen_window_stays_hidden_as_the_overview_moves() 
     }
     let red = |p: &[u8; 4]| p[0] > 128 && p[1] < 100 && p[2] < 100;
     assert!(!samples.iter().any(red), "the bar flashed: {samples:?}");
+}
+
+/// A prompt on `Top` is drawn over a fullscreen window from the moment it takes the keyboard
+/// exclusively, and goes back under when it lets go.
+#[test]
+fn vulkan_a_prompt_is_drawn_over_a_fullscreen_window() {
+    use KeyboardInteractivity::{Exclusive, None as NoKeyboard};
+    let Some((mut f, id, surface)) = window_fixture_with_client(GREEN, true, None) else {
+        return;
+    };
+    let output = f.synoik_output(1);
+    let window = f.synoik().layout.focus().unwrap().window.clone();
+    f.synoik().layout.toggle_fullscreen(&window);
+    f.double_roundtrip(id);
+    let w = f.client(id).window(&surface);
+    w.set_size(OUT_W, OUT_H);
+    w.ack_last_and_commit();
+    f.double_roundtrip(id);
+    f.synoik_complete_animations();
+
+    let prompt = map_solid_layer(&mut f, id, Layer::Top, (300, 200), RED);
+    for (kb_interactivity, drawn) in [
+        (NoKeyboard, [0, 255, 0, 255]),
+        (Exclusive, [255, 0, 0, 255]),
+        (NoKeyboard, [0, 255, 0, 255]),
+    ] {
+        let l = f.client(id).layer(&prompt);
+        l.set_configure_props(LayerConfigureProps {
+            kb_interactivity: Some(kb_interactivity),
+            ..Default::default()
+        });
+        l.commit();
+        f.double_roundtrip(id);
+        f.settle();
+        let (pixels, w, _) = render_output_vulkan(&mut f, &output);
+        assert_eq!(px(&pixels, w, 40, 150), drawn, "{kb_interactivity:?}");
+        assert_eq!(px(&pixels, w, 40, 210), [0, 255, 0, 255]);
+    }
 }

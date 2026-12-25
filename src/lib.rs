@@ -65,6 +65,7 @@ pub mod session_mode;
 pub mod session_state;
 pub mod sound_player;
 pub mod sound_theme;
+pub mod stacking;
 pub mod status_notifier;
 pub mod synoik;
 pub mod system_actions;

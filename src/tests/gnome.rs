@@ -65,7 +65,7 @@ const KEY_A: u32 = 30;
 const KEY_CAPSLOCK: u32 = 58;
 const KEY_SPACE: u32 = 57;
 const KEY_RIGHT: u32 = 106;
-const KEY_LEFTSHIFT: u32 = 42;
+pub(super) const KEY_LEFTSHIFT: u32 = 42;
 const KEY_Z: u32 = 44;
 const KEY_LEFTALT: u32 = 56;
 const KEY_F2: u32 = 60;
@@ -85,7 +85,7 @@ const KEY_F10: u32 = 68;
 const KEY_J: u32 = 36;
 const KEY_K: u32 = 37;
 const KEY_V: u32 = 47;
-const KEY_LEFTMETA: u32 = 125;
+pub(super) const KEY_LEFTMETA: u32 = 125;
 
 /// Long enough that the workspace peek's hold has fired *and* the strip has finished sliding in,
 /// so a test that means "held" neither races the threshold nor measures a half-arrived strip.
@@ -4995,7 +4995,7 @@ fn map_window_unsettled(
 }
 
 /// [`map_window_unsettled`] and then settle, which is what almost every caller wants.
-fn map_window_sized(
+pub(super) fn map_window_sized(
     f: &mut Fixture,
     id: ClientId,
     size: (u16, u16),
@@ -11808,7 +11808,7 @@ fn overview_shrinks_the_inactive_workspaces() {
 /// Two populated desktops with the overview open: window A stays on the
 /// first workspace, window B is dragged to the trailing one (leaving a new
 /// trailing empty third). Returns (A's window, B's window).
-fn setup_two_desktops_in_overview(
+pub(super) fn setup_two_desktops_in_overview(
     f: &mut Fixture,
     id: ClientId,
 ) -> (smithay::desktop::Window, smithay::desktop::Window) {
@@ -11891,7 +11891,7 @@ pub(super) fn popover_origin(
 }
 
 /// The center of the given strip thumbnail, for pointer input.
-fn thumbnail_center(f: &mut Fixture, idx: usize) -> (f64, f64) {
+pub(super) fn thumbnail_center(f: &mut Fixture, idx: usize) -> (f64, f64) {
     let (mon, _, _) = f.synoik().layout.workspaces().next().unwrap();
     let strip = mon
         .expect("workspaces must be on a monitor")

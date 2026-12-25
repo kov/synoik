@@ -9,13 +9,13 @@
 |---|---|---|---|
 | Overall 1: In App Exposé, `Bottom` and `Background` layer surfaces still take the pointer although the backdrop hides them | bug, medium | confirmed | Fixed in 6183edf5. |
 | Overall 2: A menu open on a `Bottom` or `Background` bar keeps its grab when the overview or App Exposé opens | bug, medium | confirmed | Fixed in 6183edf5. |
-| Overall 3: `Exclusive` on `Top` loses the keyboard to a fullscreen window, though layer-shell.md says it always wins as the protocol requires | mismatch, medium | confirmed | **Owner to decide.** The false sentence in `layer-shell.md` is corrected. |
+| Overall 3: `Exclusive` on `Top` loses the keyboard to a fullscreen window, though layer-shell.md says it always wins as the protocol requires | mismatch, medium | confirmed | The owner agreed: a prompt goes over a fullscreen window. |
 | Overall 4: `grab()` admits popups by a partial copy of the focus rules, so a popup can take the pointer after a shell mode has opened | bug, low | confirmed | Fixed in 6183edf5. |
-| Overall 5: Give the stacking order and liveness of client surfaces one owner | design-change, medium | partly | **Owner to decide**, with ahead 2. |
+| Overall 5: Give the stacking order and liveness of client surfaces one owner | design-change, medium | partly | The owner agreed. `src/stacking.rs` holds the order. |
 | Overall 6: risky-patterns.md lacks the two shapes behind three of this range's fixes | cleanup, low | confirmed | Fixed in 6183edf5. |
 | Ahead 1: A Top bar hidden behind a fullscreen window flashes over it when the overview or App Exposé opens or closes | bug, medium | confirmed | Fixed in 6183edf5. |
-| Ahead 2: The stacking order is written out separately for drawing and for picking, and Top already disagrees with the dock and the panel | design-change, medium | partly | The order is fixed in 6183edf5. A single pick function is **for the owner to decide**, with overall 5. |
-| Ahead 3: Touch and pen cannot use the shell's chrome: panel, popovers, banner, dock and dash answer to the pointer only | mismatch, medium | confirmed | Backlog, in `docs/fork/input-peripherals-port.md`; **the owner to decide** when. The pen in App Exposé is fixed in 6183edf5, without a test. |
+| Ahead 2: The stacking order is written out separately for drawing and for picking, and Top already disagrees with the dock and the panel | design-change, medium | partly | The order is fixed in 6183edf5. `src/stacking.rs` holds the order for clients' surfaces, as in overall 5. |
+| Ahead 3: Touch and pen cannot use the shell's chrome: panel, popovers, banner, dock and dash answer to the pointer only | mismatch, medium | confirmed | Backlog, in `docs/fork/input-peripherals-port.md`. The owner agreed to leave it there. The pen in App Exposé is fixed in 6183edf5, without a test. |
 | Ahead 4: The panel's reserved strip is a stored copy that is not refreshed when Large Text or the font changes the panel's height | bug, medium | confirmed | Fixed in 6183edf5. |
 | Ahead 5: Every commit of a layer surface runs the full output-resize path, including the icon prewarm for the whole app grid | cleanup, low | partly | Fixed in 6183edf5. The cost was never measured. |
 | Ahead 6: An exclusive launcher on Top gets neither the keyboard nor the screen over a fullscreen window, though the document says it always wins | mismatch, medium | confirmed | The same as overall 3. |
@@ -26,7 +26,7 @@
 | Tenets 3: Two exception entries do not match what their named test pins | mismatch, low | confirmed | Fixed in 6183edf5. |
 | Tenets 4: The sabotage sweep reports a timeout or any crash as RED | bug, low | confirmed | Fixed in 6183edf5. |
 | Tenets 5: The port documents still describe the old caption, a missing caption and the deleted layer-rule placement | mismatch, low | confirmed | Fixed in 6183edf5. |
-| Tenets 6: The rule that `unsafe` stays in named places names no places, and the exception covers only the Vulkan code | mismatch, low | confirmed | The documents are fixed in 6183edf5. Turning on `clippy::undocumented_unsafe_blocks` is offered to the owner as a task of its own. |
+| Tenets 6: The rule that `unsafe` stays in named places names no places, and the exception covers only the Vulkan code | mismatch, low | confirmed | The documents are fixed in 6183edf5. Turning on `clippy::undocumented_unsafe_blocks` is a task of its own, which the owner asked for. |
 | Tenets 7: The new caption plate repeats helpers the toolkit already has | cleanup, low | partly | Fixed in 6183edf5. |
 
 Each fix to behaviour has a test that was seen to fail on the unfixed code, with these exceptions, which

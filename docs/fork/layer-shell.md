@@ -13,12 +13,19 @@ and `vulkan_*layer*` in `src/tests/vulkan_render.rs`.
 
 ## Where each layer goes
 
+`src/stacking.rs` holds the order of what clients draw, and drawing, the pointer and the keyboard all take it from there. A
+change of order is made in that file, and nowhere else.
+
 Front to back: lock screen, modal dialogs, screenshot UI, switcher, OSD, **`Overlay`**, our panel and
 its popovers, notification banner, dock, the overview's controls, **`Top`**, windows, **`Bottom`**,
 **`Background`**. The previews of the overview and App Exposé, their close buttons and the thumbnail
-strip count as windows here: they are below `Top`. Over a fullscreen window, `Top` drops below the
-windows.
+strip count as windows here: they are below `Top`.
 
+- **Over a fullscreen window, the bars of `Top` drop below the windows, and its prompts stay.** A prompt
+  is a surface with `Exclusive` keyboard interactivity: a launcher or a password dialog. It is raised for
+  drawing, the pointer and the keyboard together, because the protocol gives it the keyboard, and keys
+  must not go to something unseen.
+- Of several prompts on one layer, the one on top has the keyboard.
 - **`Overlay` covers all the shell's resting chrome**, because that is what the layer means: an area
   selector has to reach the panel. The input half is `Synoik::chrome_under` — every pointer path that
   tests panel, popover, banner, dock or overview widgets goes through it rather than `output_under`,
@@ -33,8 +40,8 @@ windows.
 Our panel's strut goes to the layer map (`LayerMap::set_reserved_top`, from `compute_working_area`),
 which reserves it before it places anything: a client's top bar sits under the panel, and the
 windows start under the bar. The panel's height follows the font and Large Text, and
-`Synoik::publish_style` moves the strut with it. A surface with exclusive zone `-1` gets the whole output, as the
-protocol requires — a wallpaper has to reach under the panel. The strut does not follow the panel's
+`Synoik::publish_style` moves the strut with it. A surface with exclusive zone `-1` gets the whole
+output, as the protocol requires — a wallpaper has to reach under the panel. The strut does not follow the panel's
 slide over a fullscreen window, or every bar would be reconfigured each time.
 
 ## The overview and App Exposé
@@ -53,8 +60,7 @@ slide over a fullscreen window, or every bar would be reconfigured each time.
 - Mapping an on-demand surface focuses it on `Top` and `Overlay` only. The layers under the windows
   are the desktop, and must not take the keyboard from a window.
 - Opening the overview or App Exposé ends on-demand focus, or type-to-search would go to the client.
-- `Exclusive` on `Overlay` always wins, as the protocol requires. On `Top` it wins unless a fullscreen
-  window covers the layer.
+- `Exclusive` on `Top` and `Overlay` always wins, as the protocol requires.
 - A client's popup grab is given only to a surface that has the input, by the same function that places
   the focus (`Synoik::wanted_keyboard_focus`).
 
@@ -66,8 +72,6 @@ is a setting of its own.
 
 ## Open
 
-- **`Exclusive` on `Top` under a fullscreen window** gets neither the screen nor the keyboard, and the
-  protocol says it should have the keyboard.
 - **A client's wallpaper is missing from the overview's backdrop, the thumbnails and App Exposé**, which
   draw GNOME's picture.
 

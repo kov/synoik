@@ -189,6 +189,7 @@ use crate::render_helpers::{
 #[cfg(feature = "xdp-gnome-screencast")]
 use crate::screencasting::Screencasting;
 use crate::session_state::{ToplevelRecord, WindowState};
+use crate::stacking::{self, LayerSet, Stratum};
 use crate::synoik_render_elements;
 use crate::system_status::SystemStatus;
 use crate::ui::app_grid::{AppGrid, AppGridEntry};
@@ -10294,11 +10295,10 @@ impl Synoik {
                     })
             };
 
+            // Front to back: of several prompts, the one that is seen has the keyboard.
             let excl_focus_on_layer = |layer| {
-                layers.layers_on(layer).find_map(|surface| {
-                    if surface.cached_state().keyboard_interactivity
-                        != wlr_layer::KeyboardInteractivity::Exclusive
-                    {
+                layers.layers_on(layer).rev().find_map(|surface| {
+                    if !stacking::is_prompt(surface) {
                         return None;
                     }
 
@@ -10336,7 +10336,17 @@ impl Synoik {
 
             surface = surface.or_else(|| focus_on_layer(Layer::Overlay));
 
-            if mon.render_above_top_layer() {
+            let fullscreen = mon.render_above_top_layer();
+            // The strata in front of the windows that hold prompts, wherever they are.
+            for stratum in stacking::in_front_of(Stratum::Windows, fullscreen) {
+                if let Stratum::Surfaces(set) = stratum {
+                    if !set.moves_with_workspaces() {
+                        surface = surface.or_else(|| excl_focus_on_layer(set.layer()));
+                    }
+                }
+            }
+
+            if fullscreen {
                 surface = surface.or_else(layout_focus);
                 surface = surface.or_else(|| focus_on_layer(Layer::Top));
                 surface = surface.or_else(|| focus_on_layer(Layer::Bottom));
@@ -10382,28 +10392,59 @@ impl Synoik {
         pos_within_output: Point<f64, Logical>,
     ) -> bool {
         // The shield covers the whole layer.
-        !self.screen_is_covered() && self.is_layer_under(output, pos_within_output, Layer::Overlay)
+        !self.screen_is_covered()
+            && self.any_layer_surface_under(output, pos_within_output, stacking::ABOVE_CHROME)
     }
 
-    /// Whether a surface on this layer, or a popup of one, takes input at this point. For the
-    /// layers fixed to the output (`Top` and `Overlay`): the others move with the workspaces.
-    fn is_layer_under(
+    /// The client surface that takes input at this point in a stratum of layer surfaces, with its
+    /// location on the output. The other strata have none.
+    fn layer_surface_under(
         &self,
         output: &Output,
         pos_within_output: Point<f64, Logical>,
-        layer: Layer,
-    ) -> bool {
+        stratum: Stratum,
+    ) -> Option<(WlSurface, Point<f64, Logical>, LayerSurface)> {
+        let (set, surface_type) = match stratum {
+            Stratum::Popups(set) => (set, WindowSurfaceType::POPUP),
+            Stratum::Surfaces(set) => (set, WindowSurfaceType::TOPLEVEL),
+            Stratum::MovedWindow | Stratum::ThumbnailStrip | Stratum::Windows => return None,
+        };
+        let surface_type = surface_type | WindowSurfaceType::SUBSURFACE;
+
         let layers = layer_map_for_output(output);
-        let under = layers.layers_on(layer).any(|surface| {
-            self.mapped_layer_surfaces.contains_key(surface)
-                && !self.is_layer_surface_inert(surface, layer)
-                && layers.layer_geometry(surface).is_some_and(|geo| {
-                    surface
-                        .surface_under(pos_within_output - geo.loc.to_f64(), WindowSurfaceType::ALL)
-                        .is_some()
-                })
-        });
-        under
+        let found = self
+            .layers_in_render_order(&layers, set)
+            .find_map(|(mapped, geo)| {
+                let layer_surface = mapped.surface();
+                if self.is_layer_surface_inert(layer_surface, set.layer()) {
+                    return None;
+                }
+
+                let mut loc = geo.loc.to_f64();
+                if set.moves_with_workspaces() {
+                    let mon = self.layout.monitor_for_output(output)?;
+                    let (_, geo) = mon.workspace_under(pos_within_output)?;
+                    // No zoom to deal with: these layers are inert in the overview.
+                    loc += geo.loc;
+                }
+
+                layer_surface
+                    .surface_under(pos_within_output - loc, surface_type)
+                    .map(|(surface, pos)| (surface, pos.to_f64() + loc, layer_surface.clone()))
+            });
+        found
+    }
+
+    fn any_layer_surface_under(
+        &self,
+        output: &Output,
+        pos_within_output: Point<f64, Logical>,
+        strata: &[Stratum],
+    ) -> bool {
+        strata.iter().any(|stratum| {
+            self.layer_surface_under(output, pos_within_output, *stratum)
+                .is_some()
+        })
     }
 
     /// How far the overview or App Exposé has opened on `output`: 0 is the desktop.
@@ -10421,9 +10462,7 @@ impl Synoik {
     /// stays reserved, so the windows do not move. One that holds the keyboard exclusively is a
     /// launcher or a prompt the user is in the middle of, and stays.
     fn fades_in_shell_view(surface: &LayerSurface, layer: Layer) -> bool {
-        layer == Layer::Top
-            && surface.cached_state().keyboard_interactivity
-                != wlr_layer::KeyboardInteractivity::Exclusive
+        layer == Layer::Top && !stacking::is_prompt(surface)
     }
 
     /// Whether the overview or App Exposé is open, as far as input goes: from the moment it starts
@@ -10735,57 +10774,35 @@ impl Synoik {
         triggered.then(|| self.corner_of(&output))
     }
 
+    /// Whether a layer surface covers even a window that is being dragged.
     pub fn is_sticky_obscured_under(
         &self,
         output: &Output,
         pos_within_output: Point<f64, Logical>,
     ) -> bool {
-        // The ordering here must be consistent with the ordering in render() so that input is
-        // consistent with the visuals.
-
-        // Check if some layer-shell surface is on top.
-        if self.is_layer_under(output, pos_within_output, Layer::Overlay) {
-            return true;
-        }
-
-        let mon = self.layout.monitor_for_output(output).unwrap();
-        !mon.render_above_top_layer() && self.is_layer_under(output, pos_within_output, Layer::Top)
+        self.any_layer_surface_under(output, pos_within_output, stacking::ABOVE_CHROME)
+            || self.is_obscured_under(output, pos_within_output, Stratum::MovedWindow)
     }
 
+    /// Whether a layer surface covers the windows, or their previews.
     pub fn is_layout_obscured_under(
         &self,
         output: &Output,
         pos_within_output: Point<f64, Logical>,
     ) -> bool {
-        if self.is_shell_view_open() {
-            return false;
-        }
+        self.any_layer_surface_under(output, pos_within_output, stacking::ABOVE_CHROME)
+            || self.is_obscured_under(output, pos_within_output, Stratum::Windows)
+    }
 
-        // Check if some layer-shell surface is on top.
-        let layers = layer_map_for_output(output);
-        let layer_popup_under = |layer| {
-            layers
-                .layers_on(layer)
-                .rev()
-                .find_map(|layer_surface| {
-                    self.mapped_layer_surfaces.get(layer_surface)?;
-
-                    let mut layer_pos_within_output =
-                        layers.layer_geometry(layer_surface).unwrap().loc.to_f64();
-
-                    // Background and bottom layers move together with the workspaces.
-                    let mon = self.layout.monitor_for_output(output)?;
-                    let (_, geo) = mon.workspace_under(pos_within_output)?;
-                    layer_pos_within_output += geo.loc;
-
-                    let surface_type = WindowSurfaceType::POPUP | WindowSurfaceType::SUBSURFACE;
-                    layer_surface
-                        .surface_under(pos_within_output - layer_pos_within_output, surface_type)
-                })
-                .is_some()
-        };
-
-        layer_popup_under(Layer::Bottom) || layer_popup_under(Layer::Background)
+    fn is_obscured_under(
+        &self,
+        output: &Output,
+        pos_within_output: Point<f64, Logical>,
+        stratum: Stratum,
+    ) -> bool {
+        let mon = self.layout.monitor_for_output(output).unwrap();
+        let strata = stacking::in_front_of(stratum, mon.render_above_top_layer());
+        self.any_layer_surface_under(output, pos_within_output, strata)
     }
 
     /// Whether shell chrome drawn over the *live* desktop covers this point: a peeked
@@ -11101,8 +11118,8 @@ impl Synoik {
         rv.output = Some(output.clone());
         let output_pos_in_global_space = self.global_space.output_geometry(output).unwrap().loc;
 
-        // The ordering here must be consistent with the ordering in render() so that input is
-        // consistent with the visuals.
+        // The shell's modes and chrome come in the order of render(). The clients' surfaces take
+        // theirs from `stacking`, as render() does.
 
         if self.osk_contains(pos) {
             rv.shell_chrome = true;
@@ -11200,49 +11217,6 @@ impl Synoik {
             return rv;
         }
 
-        let layers = layer_map_for_output(output);
-        let layer_surface_under = |layer, popup| {
-            layers
-                .layers_on(layer)
-                .rev()
-                .find_map(|layer_surface| {
-                    self.mapped_layer_surfaces.get(layer_surface)?;
-                    if self.is_layer_surface_inert(layer_surface, layer) {
-                        return None;
-                    }
-
-                    let mut layer_pos_within_output =
-                        layers.layer_geometry(layer_surface).unwrap().loc.to_f64();
-
-                    // Background and bottom layers move together with the workspaces.
-                    if matches!(layer, Layer::Background | Layer::Bottom) {
-                        let mon = self.layout.monitor_for_output(output)?;
-                        let (_, geo) = mon.workspace_under(pos_within_output)?;
-                        layer_pos_within_output += geo.loc;
-                        // No zoom to deal with: these layers are inert in the overview.
-                    }
-
-                    let surface_type = if popup {
-                        WindowSurfaceType::POPUP
-                    } else {
-                        WindowSurfaceType::TOPLEVEL
-                    } | WindowSurfaceType::SUBSURFACE;
-
-                    layer_surface
-                        .surface_under(pos_within_output - layer_pos_within_output, surface_type)
-                        .map(|(surface, pos_within_layer)| {
-                            (
-                                (surface, pos_within_layer.to_f64() + layer_pos_within_output),
-                                layer_surface,
-                            )
-                        })
-                })
-                .map(|(s, l)| (Some(s), (None, Some(l.clone()))))
-        };
-
-        let layer_toplevel_under = |layer| layer_surface_under(layer, false);
-        let layer_popup_under = |layer| layer_surface_under(layer, true);
-
         let mapped_hit_data = |(mapped, hit): (&Mapped, HitType)| {
             let window = &mapped.window;
             let surface_and_pos = if let HitType::Input { win_pos } = hit {
@@ -11261,57 +11235,35 @@ impl Synoik {
             (surface_and_pos, (Some((window.clone(), hit)), None))
         };
 
-        let interactive_moved_window_under = || {
-            self.layout
-                .interactive_moved_window_under(output, pos_within_output)
-                .map(mapped_hit_data)
-        };
-        let window_under = || {
-            self.layout
-                .window_under(output, pos_within_output)
-                .map(mapped_hit_data)
-        };
-
-        // A peeked thumbnail strip takes the pointer where it covers. It resolves to nothing
-        // rather than to a window, and it *stops* the chain: the background and bottom layers
-        // behind it are covered too. Its own clicks and hover are handled in the input path.
-        let peeked_strip = || {
-            self.layout
-                .peek_takes_pointer(output, pos_within_output)
-                .then_some((None, (None, None)))
-        };
-
         let mon = self.layout.monitor_for_output(output).unwrap();
-
-        let mut under =
-            layer_popup_under(Layer::Overlay).or_else(|| layer_toplevel_under(Layer::Overlay));
-
-        // When rendering above the top layer, we put the regular monitor elements first.
-        // Otherwise, we will render all layer-shell pop-ups and the top layer on top.
-        if mon.render_above_top_layer() {
-            under = under
-                .or_else(interactive_moved_window_under)
-                .or_else(peeked_strip)
-                .or_else(window_under)
-                .or_else(|| layer_popup_under(Layer::Top))
-                .or_else(|| layer_toplevel_under(Layer::Top))
-                .or_else(|| layer_popup_under(Layer::Bottom))
-                .or_else(|| layer_popup_under(Layer::Background))
-                .or_else(|| layer_toplevel_under(Layer::Bottom))
-                .or_else(|| layer_toplevel_under(Layer::Background));
-        } else {
-            under = under
-                .or_else(|| layer_popup_under(Layer::Top))
-                .or_else(|| layer_toplevel_under(Layer::Top));
-
-            under = under
-                .or_else(interactive_moved_window_under)
-                .or_else(|| layer_popup_under(Layer::Bottom))
-                .or_else(|| layer_popup_under(Layer::Background))
-                .or_else(peeked_strip)
-                .or_else(window_under)
-                .or_else(|| layer_toplevel_under(Layer::Bottom))
-                .or_else(|| layer_toplevel_under(Layer::Background));
+        let strata = stacking::ABOVE_CHROME
+            .iter()
+            .chain(stacking::below_chrome(mon.render_above_top_layer()));
+        let mut under = None;
+        for stratum in strata {
+            under = match stratum {
+                Stratum::Popups(_) | Stratum::Surfaces(_) => self
+                    .layer_surface_under(output, pos_within_output, *stratum)
+                    .map(|(surface, pos, layer)| (Some((surface, pos)), (None, Some(layer)))),
+                Stratum::MovedWindow => self
+                    .layout
+                    .interactive_moved_window_under(output, pos_within_output)
+                    .map(mapped_hit_data),
+                // A peeked strip takes the pointer where it covers. It resolves to nothing rather
+                // than to a window, and it *stops* the chain: what is behind it is covered too. Its
+                // own clicks and hover are handled in the input path.
+                Stratum::ThumbnailStrip => self
+                    .layout
+                    .peek_takes_pointer(output, pos_within_output)
+                    .then_some((None, (None, None))),
+                Stratum::Windows => self
+                    .layout
+                    .window_under(output, pos_within_output)
+                    .map(mapped_hit_data),
+            };
+            if under.is_some() {
+                break;
+            }
         }
 
         let Some((mut surface_and_pos, (window, layer))) = under else {
@@ -13702,22 +13654,16 @@ impl Synoik {
         // layer map for itself.
         {
             let layer_map = layer_map_for_output(output);
-            self.render_layer_popups(
-                ctx.r(),
-                None,
-                &layer_map,
-                output,
-                Layer::Overlay,
-                &mut |elem| push(elem.into()),
-            );
-            self.render_layer_normal(
-                ctx.r(),
-                None,
-                &layer_map,
-                output,
-                Layer::Overlay,
-                &mut |elem| push(elem.into()),
-            );
+            for stratum in stacking::ABOVE_CHROME {
+                self.render_layer_stratum(
+                    ctx.r(),
+                    None,
+                    &layer_map,
+                    output,
+                    *stratum,
+                    &mut |elem| push(elem.into()),
+                );
+            }
         }
 
         // The GNOME top panel sits above the windows (but below the transient
@@ -13940,65 +13886,138 @@ impl Synoik {
         // Get layer-shell elements.
         let layer_map = layer_map_for_output(output);
 
-        // We use macros instead of closures to avoid borrowing issues (renderer and push() go
-        // into different functions).
-        macro_rules! push_popups_from_layer {
-            ($layer:expr, $ns:expr, $push:expr) => {{
-                self.render_layer_popups(ctx.r(), $ns, &layer_map, output, $layer, $push);
-            }};
-            ($layer:expr) => {{
-                push_popups_from_layer!($layer, None, &mut |elem| push(elem.into()));
+        // Where the workspaces' own things go: drawn at each workspace's place and zoom.
+        //
+        // gnome-shell fades the whole `workspacesDisplay` out under a search
+        // (`_onSearchChanged`, `overviewControls.js:628-637`), and a Workspace
+        // actor owns its `WorkspaceBackground` — the rounded wallpaper and its
+        // shadow — as well as the window clones. So everything that makes up the
+        // row goes into ONE cross-faded group: the workspace-scoped layer-shell
+        // surfaces, the window picker, the wallpaper backing each workspace, and
+        // the workspace shadows. Fading only the picker (as we did) left the
+        // wallpaper rectangles sitting fully opaque under the results, where GNOME
+        // shows the bare `#overviewGroup` backdrop.
+        //
+        // One group rather than a per-element alpha, for the same reason the
+        // picker alone needed it: these overlap (a layer surface over the
+        // wallpaper, a preview over both), and fading them independently
+        // composites the overlap twice.
+        //
+        // Over a fullscreen window there is no row, and only the window goes through the group.
+        let mut row: Vec<OutputRenderElements> = Vec::new();
+
+        // Macro instead of closure to avoid borrowing the sink. The zoom is per
+        // workspace: the one the row sits on draws a touch larger than its
+        // neighbors (`Monitor::workspace_render_scale`).
+        macro_rules! process {
+            ($ws_zoom:expr, $geo:expr) => {{
+                &mut |elem| {
+                    if let Some(elem) = scale_relocate_crop(elem, output_scale, $ws_zoom, $geo) {
+                        row.push(elem.into());
+                    }
+                }
             }};
         }
-        macro_rules! push_normal_from_layer {
-            ($layer:expr, $ns:expr, $push:expr) => {{
-                self.render_layer_normal(ctx.r(), $ns, &layer_map, output, $layer, $push);
-            }};
-            ($layer:expr) => {{
-                push_normal_from_layer!($layer, None, &mut |elem| { push(elem.into()) });
-            }};
+
+        let fullscreen = mon.render_above_top_layer();
+        for stratum in stacking::below_chrome(fullscreen) {
+            match stratum {
+                Stratum::Popups(set) | Stratum::Surfaces(set)
+                    if set.moves_with_workspaces() && !fullscreen =>
+                {
+                    for ((idx, ws), geo) in mon.workspaces_with_render_geo_idx() {
+                        let ws_zoom = zoom * mon.workspace_render_scale(idx);
+                        // The render element namespace. This will be set to the workspace index for
+                        // elements duplicated across workspaces (i.e. background and bottom layers)
+                        // in order to have their framebuffer effects separated from each other.
+                        //
+                        // This doesn't have to correspond exactly to workspace id or idx, the only
+                        // requirement is that there's only one framebuffer effect element with a
+                        // given id + namespace on the frame at once. Id + namespace is used as the
+                        // cache key in the damage tracker.
+                        let ns = Some(ws.id().get() as usize);
+                        self.render_layer_stratum(
+                            ctx.r(),
+                            ns,
+                            &layer_map,
+                            output,
+                            *stratum,
+                            process!(ws_zoom, geo),
+                        );
+                    }
+                }
+                Stratum::Popups(_) | Stratum::Surfaces(_) => {
+                    self.render_layer_stratum(
+                        ctx.r(),
+                        None,
+                        &layer_map,
+                        output,
+                        *stratum,
+                        &mut |elem| push(elem.into()),
+                    );
+                }
+                Stratum::MovedWindow => {
+                    self.render_cycler_highlight(output, push);
+
+                    if let Some(origin) = move_origin {
+                        self.layout.render_interactive_move_for_output(
+                            ctx.r(),
+                            output,
+                            origin,
+                            &mut |elem| push(elem.into()),
+                        );
+                    }
+
+                    mon.render_insert_hint_between_workspaces(&mut |elem| push(elem.into()));
+
+                    if gnome_mode {
+                        self.render_app_expose(ctx.r(), mon, output, push);
+                    }
+                }
+                Stratum::ThumbnailStrip => {
+                    self.render_thumbnail_strip(ctx.r(), mon, fade_scale, row_alpha, push);
+                }
+                Stratum::Windows => {
+                    // Topmost in the group: each preview's chrome — close button, caption and app
+                    // icon. They are children of the preview in gnome-shell (so they fade with the
+                    // search like everything else here), but drawn in screen pixels — the workspace
+                    // zoom is baked into the previews' allocations there, not applied to them. App
+                    // Exposé has drawn its own above.
+                    if !fullscreen && mon.app_expose_progress().is_none() {
+                        let overlays = self.preview_overlays_for(mon);
+                        for element in self.preview_chrome.render(
+                            ctx.renderer,
+                            &self.icon_cache,
+                            &self.app_icon_cache,
+                            mon.output_name(),
+                            fade_scale,
+                            &overlays,
+                        ) {
+                            row.push(element.into());
+                        }
+                    }
+
+                    mon.render_workspaces(ctx.r(), focus_ring, &mut |elem| row.push(elem.into()));
+
+                    // What a fullscreen window covers comes after it, outside the group.
+                    if fullscreen {
+                        Self::push_group(
+                            ctx.renderer,
+                            &self.picker_offscreen,
+                            &self.motion_blur,
+                            output.name(),
+                            fade_scale,
+                            picker_alpha,
+                            motion_travel.map(|travel| (motion_axis, travel)),
+                            std::mem::take(&mut row),
+                            push,
+                        );
+                    }
+                }
+            }
         }
 
-        // When rendering above the top layer, we put the regular monitor elements first.
-        // Otherwise, we will render all layer-shell pop-ups and the top layer on top.
-        if mon.render_above_top_layer() {
-            self.render_cycler_highlight(output, push);
-
-            if let Some(origin) = move_origin {
-                self.layout.render_interactive_move_for_output(
-                    ctx.r(),
-                    output,
-                    origin,
-                    &mut |elem| push(elem.into()),
-                );
-            }
-
-            mon.render_insert_hint_between_workspaces(&mut |elem| push(elem.into()));
-
-            {
-                let mut group = Vec::new();
-                mon.render_workspaces(ctx.r(), focus_ring, &mut |elem| group.push(elem.into()));
-                Self::push_group(
-                    ctx.renderer,
-                    &self.picker_offscreen,
-                    &self.motion_blur,
-                    output.name(),
-                    fade_scale,
-                    picker_alpha,
-                    motion_travel.map(|travel| (motion_axis, travel)),
-                    group,
-                    push,
-                );
-            }
-
-            push_popups_from_layer!(Layer::Top);
-            push_normal_from_layer!(Layer::Top);
-
-            push_popups_from_layer!(Layer::Bottom);
-            push_popups_from_layer!(Layer::Background);
-            push_normal_from_layer!(Layer::Bottom);
-            push_normal_from_layer!(Layer::Background);
-
+        if fullscreen {
             // We don't expect more than one workspace when render_above_top_layer().
             if let Some((ws, geo)) = mon.workspaces_with_render_geo().next() {
                 // The GNOME wallpaper draws from an uploaded VkTexture; the solid
@@ -14019,259 +14038,11 @@ impl Synoik {
                 push(ws.render_background().into());
             }
 
-            // No cross-fade group on this path: it renders a single fullscreen
-            // workspace above the top layer, not the overview row.
             mon.render_workspace_shadows(&mut |elem| push(elem.into()));
         } else {
-            push_popups_from_layer!(Layer::Top);
-            push_normal_from_layer!(Layer::Top);
-
-            self.render_cycler_highlight(output, push);
-
-            if let Some(origin) = move_origin {
-                self.layout.render_interactive_move_for_output(
-                    ctx.r(),
-                    output,
-                    origin,
-                    &mut |elem| push(elem.into()),
-                );
-            }
-
-            mon.render_insert_hint_between_workspaces(&mut |elem| push(elem.into()));
-
-            // App Exposé (`docs/fork/app-expose.md`) draws over the live desktop: the previews,
-            // then the blurred wallpaper fading in over everything else, which is all the other
-            // windows' leaving amounts to.
-            if let Some(progress) = mon.app_expose_progress().filter(|_| gnome_mode) {
-                // Topmost: each preview's chrome. App Exposé has no app icons — every window is
-                // the one app's — so `preview_icon_scale` keeps them at 0.
-                let overlays = self.preview_overlays_for(mon);
-                for element in self.preview_chrome.render(
-                    ctx.renderer,
-                    &self.icon_cache,
-                    &self.app_icon_cache,
-                    mon.output_name(),
-                    fade_scale,
-                    &overlays,
-                ) {
-                    push(element.into());
-                }
-                mon.render_app_expose(ctx.r(), true, &mut |elem| push(elem.into()));
-                let mut group = Vec::new();
-                mon.render_app_expose(ctx.r(), false, &mut |elem| group.push(elem.into()));
-                Self::push_group_at_alpha(
-                    ctx.renderer,
-                    &self.app_expose_offscreen,
-                    fade_scale,
-                    progress as f32,
-                    group,
-                    push,
-                );
-
-                // Over the live desktop, so unlike the overview's this one must cover: with no
-                // blur to be had (no wallpaper, or the chain failed) the solid backdrop stands in.
-                let alpha = progress.clamp(0., 1.) as f32;
-                if alpha > 0. {
-                    let radius = OVERVIEW_BLUR_RADIUS * output_scale.x;
-                    let blurred = self.wallpaper.render_blurred(
-                        ctx.renderer,
-                        &output.name(),
-                        crate::wallpaper::BlurRequest {
-                            origin: Default::default(),
-                            view_size: output_size(output),
-                            scale: output_scale,
-                            radius,
-                            brightness: OVERVIEW_BLUR_BRIGHTNESS,
-                        },
-                    );
-                    match blurred {
-                        Some(elem) => push(elem.with_alpha(alpha).into()),
-                        None => push(
-                            SolidColorRenderElement::from_buffer(
-                                &state.backdrop_buffer,
-                                (0., 0.),
-                                alpha,
-                                Kind::Unspecified,
-                            )
-                            .into(),
-                        ),
-                    }
-                }
-            }
-
-            // The small workspace row, above the picker. It cross-fades with the search
-            // results alongside the picker, but — unlike the picker — it does **not** fade
-            // out as the app grid opens.
-            //
-            // **Divergence (approved 2026-08-03).** gnome-shell eases the thumbnails box
-            // 255 -> 0 across WINDOW_PICKER -> APP_GRID (`overviewControls.js:512-548`)
-            // because the app grid brings its own row: the picker shrinks into one. Here
-            // the row *is* that row, drawn identically in both states, so it simply stays
-            // — and the picker fades away over it instead of travelling into it. That
-            // makes the show-apps transition a fade of the big previews, with the row the
-            // user is pointing at never moving.
-            {
-                // A peek's strip is translucent over the live desktop; the overview's rides the
-                // search cross-fade (`docs/fork/workspace-peek.md`). Asked of the monitor rather
-                // than of the peek state, so the strip keeps its alpha all the way through the
-                // slide out instead of snapping opaque the moment the key comes up.
-                let thumbnails_alpha = if mon.strip_is_peek() {
-                    crate::layout::monitor::PEEK_STRIP_ALPHA
-                } else {
-                    row_alpha
-                };
-                let mut group = Vec::new();
-
-                // Topmost in the group (first pushed = topmost): the close button an empty
-                // workspace grows while hovered. Inside the group, so it fades with the
-                // strip rather than hanging over the picker on the way out.
-                let buttons: Vec<_> = mon
-                    .thumbnail_close_rects()
-                    .into_iter()
-                    .filter(|(id, _)| self.thumbnail_hovered == Some(*id))
-                    .map(|(id, rect)| ThumbnailClose {
-                        rect,
-                        alpha: 1.,
-                        hovered: self.thumbnail_close_hovered == Some(id),
-                    })
-                    .collect();
-                // A named workspace wears its name; an unnamed one is identified by position,
-                // as it always was.
-                let renaming = self.workspace_rename.as_ref().map(|r| r.workspace);
-                let names: Vec<_> = mon
-                    .thumbnail_names()
-                    .into_iter()
-                    .filter(|(id, _, _)| Some(*id) != renaming)
-                    .map(|(_, thumb, name)| {
-                        let max_w = thumb.size.w
-                            - 2. * crate::layout::thumbnails::NAME_INSET
-                            - 2. * crate::ui::widget::Tooltip::PAD_H;
-                        ThumbnailName {
-                            name: crate::ui::widget::ellipsized_line(
-                                &name,
-                                crate::ui::widget::Tooltip::TEXT_PT,
-                                max_w,
-                            ),
-                            thumb,
-                        }
-                    })
-                    .collect();
-                self.thumbnail_chrome
-                    .retain_names(mon.output_name(), &names);
-                // The workspace being renamed wears the entry instead of its label — the two
-                // occupy the same slot, and showing both would show the same name twice.
-                let entry = self.workspace_rename.as_ref().and_then(|rename| {
-                    let thumb = mon.thumbnail_rect_for(rename.workspace)?;
-                    Some(ThumbnailEntry {
-                        thumb,
-                        edit: rename.edit(),
-                    })
-                });
-
-                for element in self.thumbnail_chrome.render(
-                    ctx.renderer,
-                    &self.icon_cache,
-                    mon.output_name(),
-                    fade_scale,
-                    crate::ui::widget::style::accent_rgba(self.gnome_settings.accent_color),
-                    crate::ui::thumbnail_chrome::StripChrome {
-                        buttons: &buttons,
-                        names: &names,
-                        entry,
-                        band: mon.thumbnail_band().unwrap_or_default(),
-                    },
-                ) {
-                    group.push(element.into());
-                }
-
-                mon.render_thumbnails(ctx.r(), Some(&self.wallpaper), &mut |elem| {
-                    group.push(elem.into())
-                });
-                Self::push_group_at_alpha(
-                    ctx.renderer,
-                    &self.thumbnails_offscreen,
-                    fade_scale,
-                    thumbnails_alpha,
-                    group,
-                    push,
-                );
-            }
-
-            // gnome-shell fades the whole `workspacesDisplay` out under a search
-            // (`_onSearchChanged`, `overviewControls.js:628-637`), and a Workspace
-            // actor owns its `WorkspaceBackground` — the rounded wallpaper and its
-            // shadow — as well as the window clones. So everything that makes up the
-            // row goes into ONE cross-faded group: the workspace-scoped layer-shell
-            // surfaces, the window picker, the wallpaper backing each workspace, and
-            // the workspace shadows. Fading only the picker (as we did) left the
-            // wallpaper rectangles sitting fully opaque under the results, where GNOME
-            // shows the bare `#overviewGroup` backdrop.
-            //
-            // One group rather than a per-element alpha, for the same reason the
-            // picker alone needed it: these overlap (a layer surface over the
-            // wallpaper, a preview over both), and fading them independently
-            // composites the overlap twice.
-            let mut group: Vec<OutputRenderElements> = Vec::new();
-
-            // Macro instead of closure to avoid borrowing the sink. The zoom is per
-            // workspace: the one the row sits on draws a touch larger than its
-            // neighbors (`Monitor::workspace_render_scale`).
-            macro_rules! process {
-                ($ws_zoom:expr, $geo:expr) => {{
-                    &mut |elem| {
-                        if let Some(elem) = scale_relocate_crop(elem, output_scale, $ws_zoom, $geo)
-                        {
-                            group.push(elem.into());
-                        }
-                    }
-                }};
-            }
-
             for ((idx, ws), geo) in mon.workspaces_with_render_geo_idx() {
                 let ws_zoom = zoom * mon.workspace_render_scale(idx);
-                let ns = Some(ws.id().get() as usize);
-                push_popups_from_layer!(Layer::Bottom, ns, process!(ws_zoom, geo));
-                push_popups_from_layer!(Layer::Background, ns, process!(ws_zoom, geo));
-            }
-
-            // Topmost in the group: each preview's chrome — close button, caption
-            // and app icon. They are children of the preview in gnome-shell (so
-            // they fade with the search like everything else here), but drawn in
-            // screen pixels — the workspace zoom is baked into the previews'
-            // allocations there, not applied to them.
-            // App Exposé has drawn its own above.
-            if mon.app_expose_progress().is_none() {
-                let overlays = self.preview_overlays_for(mon);
-                for element in self.preview_chrome.render(
-                    ctx.renderer,
-                    &self.icon_cache,
-                    &self.app_icon_cache,
-                    mon.output_name(),
-                    fade_scale,
-                    &overlays,
-                ) {
-                    group.push(element.into());
-                }
-            }
-
-            mon.render_workspaces(ctx.r(), focus_ring, &mut |elem| group.push(elem.into()));
-
-            for ((idx, ws), geo) in mon.workspaces_with_render_geo_idx() {
-                let ws_zoom = zoom * mon.workspace_render_scale(idx);
-                // The render element namespace. This will be set to the workspace index for
-                // elements duplicated across workspaces (i.e. background and bottom layers) in
-                // order to have their framebuffer effects separated from each other.
-                //
-                // This doesn't have to correspond exactly to workspace id or idx, the only
-                // requirement is that there's only one framebuffer effect element with a given id +
-                // namespace on the frame at once. Id + namespace is used as the cache key in the
-                // damage tracker.
-                let ns = Some(ws.id().get() as usize);
-                push_normal_from_layer!(Layer::Bottom, ns, process!(ws_zoom, geo));
-                push_normal_from_layer!(Layer::Background, ns, process!(ws_zoom, geo));
-
                 let mut wallpapered = false;
-                // As above: the GNOME wallpaper draws on GLES and on the owned Vulkan renderer.
                 if gnome_mode {
                     if let Some(elem) = self.wallpaper.render(
                         ctx.renderer,
@@ -14292,7 +14063,7 @@ impl Synoik {
             }
 
             // Bottom of the group: the shadow each workspace casts on the backdrop.
-            mon.render_workspace_shadows(&mut |elem| group.push(elem.into()));
+            mon.render_workspace_shadows(&mut |elem| row.push(elem.into()));
 
             Self::push_group(
                 ctx.renderer,
@@ -14302,7 +14073,7 @@ impl Synoik {
                 fade_scale,
                 picker_alpha,
                 motion_travel.map(|travel| (motion_axis, travel)),
-                group,
+                row,
                 push,
             );
         }
@@ -14338,52 +14109,225 @@ impl Synoik {
         push(backdrop);
     }
 
-    fn layers_in_render_order<'a>(
-        &'a self,
-        layer_map: &'a LayerMap,
-        layer: Layer,
-    ) -> impl Iterator<Item = (&'a MappedLayer, Rectangle<i32, Logical>)> {
-        // LayerMap returns layers in reverse stacking order.
-        layer_map.layers_on(layer).rev().filter_map(move |surface| {
-            let mapped = self.mapped_layer_surfaces.get(surface)?;
-
-            let geo = layer_map.layer_geometry(surface)?;
-            Some((mapped, geo))
-        })
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn render_layer_normal(
+    /// App Exposé (`docs/fork/app-expose.md`) draws over the live desktop: the previews,
+    /// then the blurred wallpaper fading in over everything else, which is all the other
+    /// windows' leaving amounts to.
+    fn render_app_expose(
         &self,
         mut ctx: RenderCtx,
-        ns: Option<usize>,
-        layer_map: &LayerMap,
+        mon: &crate::layout::monitor::Monitor<Mapped>,
         output: &Output,
-        layer: Layer,
-        push: &mut dyn FnMut(LayerSurfaceRenderElement),
+        push: &mut dyn FnMut(OutputRenderElements),
     ) {
-        for (mapped, geo) in self.layers_in_render_order(layer_map, layer) {
-            let alpha = self.layer_surface_alpha(mapped.surface(), layer, output);
-            if alpha > 0. {
-                mapped.render_normal(ctx.r(), ns, geo.loc.to_f64(), alpha, push);
+        let Some(progress) = mon.app_expose_progress() else {
+            return;
+        };
+        let output_scale = Scale::from(output.current_scale().fractional_scale());
+        let fade_scale = output_scale.x;
+
+        // Topmost: each preview's chrome. App Exposé has no app icons — every window is
+        // the one app's — so `preview_icon_scale` keeps them at 0.
+        let overlays = self.preview_overlays_for(mon);
+        for element in self.preview_chrome.render(
+            ctx.renderer,
+            &self.icon_cache,
+            &self.app_icon_cache,
+            mon.output_name(),
+            fade_scale,
+            &overlays,
+        ) {
+            push(element.into());
+        }
+        mon.render_app_expose(ctx.r(), true, &mut |elem| push(elem.into()));
+        let mut group = Vec::new();
+        mon.render_app_expose(ctx.r(), false, &mut |elem| group.push(elem.into()));
+        Self::push_group_at_alpha(
+            ctx.renderer,
+            &self.app_expose_offscreen,
+            fade_scale,
+            progress as f32,
+            group,
+            push,
+        );
+
+        // Over the live desktop, so unlike the overview's this one must cover: with no
+        // blur to be had (no wallpaper, or the chain failed) the solid backdrop stands in.
+        let alpha = progress.clamp(0., 1.) as f32;
+        if alpha > 0. {
+            let radius = OVERVIEW_BLUR_RADIUS * output_scale.x;
+            let blurred = self.wallpaper.render_blurred(
+                ctx.renderer,
+                &output.name(),
+                crate::wallpaper::BlurRequest {
+                    origin: Default::default(),
+                    view_size: output_size(output),
+                    scale: output_scale,
+                    radius,
+                    brightness: OVERVIEW_BLUR_BRIGHTNESS,
+                },
+            );
+            match blurred {
+                Some(elem) => push(elem.with_alpha(alpha).into()),
+                None => push(
+                    SolidColorRenderElement::from_buffer(
+                        &self.output_state[output].backdrop_buffer,
+                        (0., 0.),
+                        alpha,
+                        Kind::Unspecified,
+                    )
+                    .into(),
+                ),
             }
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn render_layer_popups(
+    /// The small workspace row, above the picker. It cross-fades with the search
+    /// results alongside the picker, but — unlike the picker — it does **not** fade
+    /// out as the app grid opens.
+    ///
+    /// **Divergence (approved 2026-08-03).** gnome-shell eases the thumbnails box
+    /// 255 -> 0 across WINDOW_PICKER -> APP_GRID (`overviewControls.js:512-548`)
+    /// because the app grid brings its own row: the picker shrinks into one. Here
+    /// the row *is* that row, drawn identically in both states, so it simply stays
+    /// — and the picker fades away over it instead of travelling into it. That
+    /// makes the show-apps transition a fade of the big previews, with the row the
+    /// user is pointing at never moving.
+    fn render_thumbnail_strip(
+        &self,
+        mut ctx: RenderCtx,
+        mon: &crate::layout::monitor::Monitor<Mapped>,
+        fade_scale: f64,
+        row_alpha: f32,
+        push: &mut dyn FnMut(OutputRenderElements),
+    ) {
+        // A peek's strip is translucent over the live desktop; the overview's rides the
+        // search cross-fade (`docs/fork/workspace-peek.md`). Asked of the monitor rather
+        // than of the peek state, so the strip keeps its alpha all the way through the
+        // slide out instead of snapping opaque the moment the key comes up.
+        let thumbnails_alpha = if mon.strip_is_peek() {
+            crate::layout::monitor::PEEK_STRIP_ALPHA
+        } else {
+            row_alpha
+        };
+        let mut group = Vec::new();
+
+        // Topmost in the group (first pushed = topmost): the close button an empty
+        // workspace grows while hovered. Inside the group, so it fades with the
+        // strip rather than hanging over the picker on the way out.
+        let buttons: Vec<_> = mon
+            .thumbnail_close_rects()
+            .into_iter()
+            .filter(|(id, _)| self.thumbnail_hovered == Some(*id))
+            .map(|(id, rect)| ThumbnailClose {
+                rect,
+                alpha: 1.,
+                hovered: self.thumbnail_close_hovered == Some(id),
+            })
+            .collect();
+        // A named workspace wears its name; an unnamed one is identified by position,
+        // as it always was.
+        let renaming = self.workspace_rename.as_ref().map(|r| r.workspace);
+        let names: Vec<_> = mon
+            .thumbnail_names()
+            .into_iter()
+            .filter(|(id, _, _)| Some(*id) != renaming)
+            .map(|(_, thumb, name)| {
+                let max_w = thumb.size.w
+                    - 2. * crate::layout::thumbnails::NAME_INSET
+                    - 2. * crate::ui::widget::Tooltip::PAD_H;
+                ThumbnailName {
+                    name: crate::ui::widget::ellipsized_line(
+                        &name,
+                        crate::ui::widget::Tooltip::TEXT_PT,
+                        max_w,
+                    ),
+                    thumb,
+                }
+            })
+            .collect();
+        self.thumbnail_chrome
+            .retain_names(mon.output_name(), &names);
+        // The workspace being renamed wears the entry instead of its label — the two
+        // occupy the same slot, and showing both would show the same name twice.
+        let entry = self.workspace_rename.as_ref().and_then(|rename| {
+            let thumb = mon.thumbnail_rect_for(rename.workspace)?;
+            Some(ThumbnailEntry {
+                thumb,
+                edit: rename.edit(),
+            })
+        });
+
+        for element in self.thumbnail_chrome.render(
+            ctx.renderer,
+            &self.icon_cache,
+            mon.output_name(),
+            fade_scale,
+            crate::ui::widget::style::accent_rgba(self.gnome_settings.accent_color),
+            crate::ui::thumbnail_chrome::StripChrome {
+                buttons: &buttons,
+                names: &names,
+                entry,
+                band: mon.thumbnail_band().unwrap_or_default(),
+            },
+        ) {
+            group.push(element.into());
+        }
+
+        mon.render_thumbnails(ctx.r(), Some(&self.wallpaper), &mut |elem| {
+            group.push(elem.into())
+        });
+        Self::push_group_at_alpha(
+            ctx.renderer,
+            &self.thumbnails_offscreen,
+            fade_scale,
+            thumbnails_alpha,
+            group,
+            push,
+        );
+    }
+
+    /// The mapped surfaces of a set, front to back.
+    fn layers_in_render_order<'a>(
+        &'a self,
+        layer_map: &'a LayerMap,
+        set: LayerSet,
+    ) -> impl Iterator<Item = (&'a MappedLayer, Rectangle<i32, Logical>)> {
+        // LayerMap returns layers in reverse stacking order.
+        layer_map
+            .layers_on(set.layer())
+            .rev()
+            .filter(move |surface| set.contains(surface))
+            .filter_map(move |surface| {
+                let mapped = self.mapped_layer_surfaces.get(surface)?;
+
+                let geo = layer_map.layer_geometry(surface)?;
+                Some((mapped, geo))
+            })
+    }
+
+    /// Draw a stratum of layer surfaces. The other strata have nothing here.
+    fn render_layer_stratum(
         &self,
         mut ctx: RenderCtx,
         ns: Option<usize>,
         layer_map: &LayerMap,
         output: &Output,
-        layer: Layer,
+        stratum: Stratum,
         push: &mut dyn FnMut(LayerSurfaceRenderElement),
     ) {
-        for (mapped, geo) in self.layers_in_render_order(layer_map, layer) {
-            let alpha = self.layer_surface_alpha(mapped.surface(), layer, output);
-            if alpha > 0. {
-                mapped.render_popups(ctx.r(), ns, geo.loc.to_f64(), alpha, push);
+        let (Stratum::Popups(set) | Stratum::Surfaces(set)) = stratum else {
+            return;
+        };
+        for (mapped, geo) in self.layers_in_render_order(layer_map, set) {
+            let alpha = self.layer_surface_alpha(mapped.surface(), set.layer(), output);
+            if alpha <= 0. {
+                continue;
+            }
+            let loc = geo.loc.to_f64();
+            if let Stratum::Popups(_) = stratum {
+                mapped.render_popups(ctx.r(), ns, loc, alpha, push);
+            } else {
+                mapped.render_normal(ctx.r(), ns, loc, alpha, push);
             }
         }
     }

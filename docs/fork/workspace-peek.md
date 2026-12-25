@@ -239,17 +239,17 @@ Same reasoning for the **hot corner**: pressure into the top-left toggles the ov
 (`src/input/mod.rs:5055`), and a pointer travelling to the strip's left end would trip it. The hot
 corner is suppressed while the peek is up.
 
-### 8. A fullscreen window takes a render branch that has no strip
+### 8. Over a fullscreen window there is no strip
 
-When `render_above_top_layer()` is true the render takes a branch that never calls
-`render_thumbnails`, has no close-button chrome and no alpha group.
+When `render_above_top_layer()` is true the stacking order (`src/stacking.rs`) has no
+`ThumbnailStrip` in it, so nothing draws one and nothing hits one.
 
 **A fullscreen window is left alone: the peek does not engage over one.** `Layout::set_peek`
 refuses there as it does in the overview, so Super+Shift keeps exactly the meaning it had before the
 peek existed, which is none. That is deliberately a
 question the seat can answer rather than a design: whether the strip is *wanted* over fullscreen is
 unknown, and an affordance that is half-there teaches nothing. Half-there is the specific risk,
-because only the strip is missing from that render branch: the dock would come out on its own, which
+because only the strip is missing from that order: the dock would come out on its own, which
 is furniture for a gesture that is not happening.
 
 Two guards keep it whole if a window goes fullscreen *during* a peek: `Monitor::strip_progress`
@@ -257,7 +257,7 @@ refuses at the strip's one funnel, so nothing draws, nothing is hit and no drop 
 `Synoik::peek_is_over_fullscreen` releases the dock's hold.
 
 If the peek is later given a strip over fullscreen, note that clicking a thumbnail flips
-`render_above_top_layer()` false the moment the switch starts, swapping render branches
+`render_above_top_layer()` false the moment the switch starts, swapping the order
 mid-animation; the strip must be continuous across that swap.
 
 ### 9. Teardown
@@ -295,7 +295,7 @@ The **dock** is the same defect on the other screen edge, and the peek brings it
 suppression in `contents_under` was gated on the overview, so the dock's dash did not take the
 pointer from the window under it. It does now, peek or not.
 
-While the fullscreen branch draws no strip (§8), it takes no pointer there either.
+While a fullscreen window keeps the strip away (§8), it takes no pointer there either.
 
 ## Conformance corpus
 
