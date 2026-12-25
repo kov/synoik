@@ -12636,7 +12636,7 @@ fn vulkan_app_grid_eases_tiles_to_their_new_slots() {
                 n += 1;
             }
         }
-        (n > 0).then(|| sum as f64 / n as f64)
+        (n > 0).then_some(sum as f64 / n as f64)
     };
     let row_y = slot1.y.round() as i32;
 
