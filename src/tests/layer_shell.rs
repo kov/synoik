@@ -7,9 +7,11 @@ use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_lay
 use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::{
     Anchor, KeyboardInteractivity,
 };
+use wayland_client::protocol::wl_surface::WlSurface;
 
 use super::*;
-use crate::tests::client::{LayerConfigureProps, LayerMargin};
+use crate::synoik::KeyboardFocus;
+use crate::tests::client::{ClientId, LayerConfigureProps, LayerMargin};
 
 #[test]
 fn simple_top_anchor() {
@@ -259,4 +261,91 @@ fn multiple_commits_before_mapping() {
     let layer = f.client(id).layer(&surface);
     // Configure with new size.
     assert_snapshot!(layer.format_recent_configures(), @"size: 1920 × 50");
+}
+
+/// Map a layer surface and return the client's handle to it.
+fn map_layer(
+    f: &mut Fixture,
+    id: ClientId,
+    layer: Layer,
+    size: (u16, u16),
+    props: LayerConfigureProps,
+) -> WlSurface {
+    let l = f.client(id).create_layer(None, layer, "test");
+    let surface = l.surface.clone();
+    l.set_configure_props(LayerConfigureProps {
+        size: Some((u32::from(size.0), u32::from(size.1))),
+        ..props
+    });
+    l.commit();
+    f.roundtrip(id);
+
+    let l = f.client(id).layer(&surface);
+    l.attach_new_buffer();
+    l.set_size(size.0, size.1);
+    l.ack_last_and_commit();
+    f.double_roundtrip(id);
+    f.settle();
+    surface
+}
+
+fn on_demand(anchor: Anchor) -> LayerConfigureProps {
+    LayerConfigureProps {
+        anchor: Some(anchor),
+        kb_interactivity: Some(KeyboardInteractivity::OnDemand),
+        ..Default::default()
+    }
+}
+
+fn layer_has_keyboard(f: &mut Fixture) -> bool {
+    matches!(f.synoik().keyboard_focus, KeyboardFocus::LayerShell { .. })
+}
+
+/// Type-to-search needs the keyboard, so opening the overview takes it from a layer surface that
+/// was holding it on demand — on either of the layers above the windows.
+#[test]
+fn opening_the_overview_ends_on_demand_layer_focus() {
+    for layer in [Layer::Top, Layer::Overlay] {
+        let mut f = Fixture::new();
+        f.add_output(1, (1920, 1080));
+        let id = f.add_client();
+        map_layer(&mut f, id, layer, (200, 40), on_demand(Anchor::Bottom));
+        assert!(layer_has_keyboard(&mut f), "precondition: {layer:?} has it");
+
+        f.synoik().layout.open_overview();
+        f.settle();
+        assert!(
+            matches!(f.synoik().keyboard_focus, KeyboardFocus::Overview),
+            "{layer:?} kept the keyboard: {:?}",
+            f.synoik().keyboard_focus
+        );
+
+        // A launcher that arrives while the overview is up is asking for the keyboard now.
+        map_layer(
+            &mut f,
+            id,
+            Layer::Overlay,
+            (200, 40),
+            on_demand(Anchor::Bottom),
+        );
+        assert!(layer_has_keyboard(&mut f));
+    }
+}
+
+/// A surface below the windows is part of the desktop: mapping one must not take the keyboard from
+/// the window being typed into. One above them is a launcher, and gets it.
+#[test]
+fn only_layers_above_the_windows_take_focus_on_map() {
+    for (layer, takes) in [
+        (Layer::Background, false),
+        (Layer::Bottom, false),
+        (Layer::Top, true),
+        (Layer::Overlay, true),
+    ] {
+        let mut f = Fixture::new();
+        f.add_output(1, (1920, 1080));
+        let id = f.add_client();
+        map_layer(&mut f, id, layer, (200, 40), on_demand(Anchor::Bottom));
+        assert_eq!(layer_has_keyboard(&mut f), takes, "{layer:?}");
+    }
 }

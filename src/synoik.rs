@@ -1115,6 +1115,9 @@ pub struct Synoik {
     pub key_repeat_timer: Option<TimerToken>,
     pub keyboard_focus: KeyboardFocus,
     pub layer_shell_on_demand_focus: Option<LayerSurface>,
+    /// Whether the overview or App Exposé was open at the last keyboard-focus update; the rising
+    /// edge ends on-demand layer focus.
+    pub shell_view_had_focus: bool,
     /// Surfaces with live `zwp_idle_inhibitor_v1`s, counted: a client may create several on one
     /// surface, and destroying one of them must not release the others.
     pub idle_inhibiting_surfaces: HashMap<WlSurface, usize>,
@@ -3848,6 +3851,16 @@ impl State {
     }
 
     pub fn update_keyboard_focus(&mut self) {
+        // The overview and App Exposé take the keyboard as they open, so whatever on-demand focus
+        // a layer surface held ends there. On the edge, not for as long as they are up: a launcher
+        // mapped or clicked while the overview is open still gets the keyboard.
+        let shell_view_open =
+            self.synoik.layout.is_overview_open() || self.synoik.layout.is_app_expose_open();
+        if shell_view_open && !self.synoik.shell_view_had_focus {
+            self.synoik.layer_shell_on_demand_focus = None;
+        }
+        self.synoik.shell_view_had_focus = shell_view_open;
+
         // Clean up on-demand layer surface focus if necessary.
         if let Some(surface) = &self.synoik.layer_shell_on_demand_focus {
             // Still alive and has on-demand interactivity.
@@ -9240,6 +9253,7 @@ impl Synoik {
             seat,
             keyboard_focus: KeyboardFocus::Layout { surface: None },
             layer_shell_on_demand_focus: None,
+            shell_view_had_focus: false,
             idle_inhibiting_surfaces: HashMap::new(),
             idle_inhibit_forwarder: Default::default(),
             is_session_idle_inhibited: false,

@@ -171,6 +171,9 @@ impl State {
             // panels, the consensus seems to be that it's not a big deal since panels generally
             // only open once at the start of the session.
             //
+            // Only above the windows, though: something on the bottom or background layer is part
+            // of the desktop, and mapping it must not take the keyboard from a window.
+            //
             // Note that:
             // 1) Exclusive layer surfaces already get focus automatically in
             //    update_keyboard_focus().
@@ -180,7 +183,8 @@ impl State {
             // https://github.com/niri-wm/niri/issues/641
             let on_demand = layer.cached_state().keyboard_interactivity
                 == wlr_layer::KeyboardInteractivity::OnDemand;
-            if was_unmapped && on_demand {
+            let above_windows = matches!(layer.layer(), Layer::Top | Layer::Overlay);
+            if was_unmapped && on_demand && above_windows {
                 // I guess it'd make sense to check that no higher-layer on-demand surface
                 // has focus, but Smithay's Layer doesn't implement Ord so this would be a
                 // little annoying.
