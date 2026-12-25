@@ -8,7 +8,7 @@
 //!
 //! There is no config *file*: a session runs on `Config::default()` plus GSettings, so the
 //! `Default` impls here *are* the shipped configuration rather than a starting point for a
-//! parse. Per-window and per-layer overrides still layer on top at runtime, which is why many
+//! parse. Per-window overrides still layer on top at runtime, which is why many
 //! types are split in two — `Layout` and `LayoutPart`, say — with `MergeWith` folding the part
 //! into the whole.
 
@@ -24,7 +24,6 @@ pub mod binds;
 pub mod debug;
 pub mod gestures;
 pub mod input;
-pub mod layer_rule;
 pub mod layout;
 pub mod misc;
 pub mod output;
@@ -38,7 +37,6 @@ pub use crate::binds::*;
 pub use crate::debug::Debug;
 pub use crate::gestures::Gestures;
 pub use crate::input::{Input, ModKey, ScrollMethod, TrackLayout, WarpMouseToFocusMode, Xkb};
-pub use crate::layer_rule::LayerRule;
 pub use crate::layout::*;
 pub use crate::misc::*;
 pub use crate::output::{Output, OutputName, Outputs, Position, Vrr};
@@ -68,7 +66,6 @@ pub struct Config {
     pub environment: Environment,
     pub xwayland_satellite: XwaylandSatellite,
     pub window_rules: Vec<WindowRule>,
-    pub layer_rules: Vec<LayerRule>,
     pub switch_events: SwitchBinds,
     pub debug: Debug,
     pub workspaces: Vec<Workspace>,

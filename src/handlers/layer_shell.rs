@@ -8,16 +8,16 @@ use smithay::delegate_layer_shell;
 use smithay::desktop::{layer_map_for_output, LayerSurface, PopupKind, WindowSurfaceType};
 use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::wayland::compositor::{add_pre_commit_hook, get_parent, with_states, HookId};
+use smithay::wayland::compositor::{get_parent, with_states};
 use smithay::wayland::shell::wlr_layer::{
-    self, Layer, LayerSurface as WlrLayerSurface, LayerSurfaceCachedState, LayerSurfaceData,
-    WlrLayerShellHandler, WlrLayerShellState,
+    self, Layer, LayerSurface as WlrLayerSurface, LayerSurfaceData, WlrLayerShellHandler,
+    WlrLayerShellState,
 };
 use smithay::wayland::shell::xdg::PopupSurface;
 
-use crate::layer::{MappedLayer, ResolvedLayerRules};
+use crate::layer::MappedLayer;
 use crate::synoik::State;
-use crate::utils::{is_mapped, output_size, send_scale_transform};
+use crate::utils::{is_mapped, send_scale_transform};
 
 impl WlrLayerShellHandler for State {
     fn shell_state(&mut self) -> &mut WlrLayerShellState {
@@ -121,27 +121,10 @@ impl State {
         if is_mapped(surface) {
             let was_unmapped = self.synoik.unmapped_layer_surfaces.remove(surface);
 
-            // Resolve rules for newly mapped layer surfaces.
             if was_unmapped {
                 let config = self.synoik.config.borrow();
-
-                let rules = &config.layer_rules;
-                let rules = ResolvedLayerRules::compute(rules, layer, self.synoik.is_at_startup);
-
-                let output_size = output_size(&output);
                 let scale = output.current_scale().fractional_scale();
-
-                let hook = add_mapped_layer_pre_commit_hook(layer);
-                let mapped = MappedLayer::new(
-                    layer.clone(),
-                    hook,
-                    rules,
-                    output_size,
-                    scale,
-                    self.synoik.clock.clone(),
-                    &config,
-                );
-
+                let mapped = MappedLayer::new(layer.clone(), scale, &config);
                 let prev = self
                     .synoik
                     .mapped_layer_surfaces
@@ -149,21 +132,8 @@ impl State {
                 if prev.is_some() {
                     error!("MappedLayer was present for an unmapped surface");
                 }
-            } else {
-                // The surface remains mapped.
-                if let Some(mapped) = self.synoik.mapped_layer_surfaces.get_mut(layer) {
-                    // Check if the layer changed.
-                    if mapped.take_recompute_rules_on_commit() {
-                        let config = self.synoik.config.borrow();
-                        if mapped
-                            .recompute_layer_rules(&config.layer_rules, self.synoik.is_at_startup)
-                        {
-                            mapped.update_config(&config);
-                        }
-                    }
-                } else {
-                    error!("MappedLayer missing for a mapped surface");
-                }
+            } else if !self.synoik.mapped_layer_surfaces.contains_key(layer) {
+                error!("MappedLayer missing for a mapped surface");
             }
 
             // Give focus to newly mapped on-demand surfaces. Some launchers like lxqt-runner rely
@@ -229,24 +199,4 @@ impl State {
 
         true
     }
-}
-
-fn add_mapped_layer_pre_commit_hook(layer: &LayerSurface) -> HookId {
-    add_pre_commit_hook::<State, _>(layer.wl_surface(), move |state, _dh, surface| {
-        let layer_changed = with_states(surface, |states| {
-            let mut guard = states.cached_state.get::<LayerSurfaceCachedState>();
-            let pending_layer = guard.pending().layer;
-            let current_layer = guard.current().layer;
-            pending_layer != current_layer
-        });
-
-        if layer_changed {
-            for mapped in state.synoik.mapped_layer_surfaces.values_mut() {
-                if mapped.surface().wl_surface() == surface {
-                    mapped.set_recompute_rules_on_commit();
-                    break;
-                }
-            }
-        }
-    })
 }

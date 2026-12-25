@@ -708,8 +708,6 @@ bitflags::bitflags! {
         const LOCK_SCREEN = 1 << 21;
         /// An animated cursor theme.
         const CURSOR = 1 << 22;
-        /// A layer-shell surface animating.
-        const LAYER_SURFACE = 1 << 23;
         /// The overview opening, closing or moving along its state axis.
         const OVERVIEW = 1 << 24;
         /// A drag-and-drop in progress, which keeps frames coming so the view can scroll.
@@ -787,7 +785,6 @@ impl AnimCauses {
             (AnimCauses::SCREEN_TRANSITION, "screen-transition"),
             (AnimCauses::LOCK_SCREEN, "lock-screen"),
             (AnimCauses::CURSOR, "cursor"),
-            (AnimCauses::LAYER_SURFACE, "layer-surface"),
             (AnimCauses::OVERVIEW, "overview"),
             (AnimCauses::WORKSPACE_PEEK, "workspace-peek"),
             (AnimCauses::DND, "dnd"),

@@ -3868,15 +3868,8 @@ impl State {
                 && surface.cached_state().keyboard_interactivity
                     == wlr_layer::KeyboardInteractivity::OnDemand;
 
-            if let Some(mapped) = self.synoik.mapped_layer_surfaces.get(surface) {
-                // Check if it moved to the overview backdrop.
-                if mapped.place_within_backdrop() {
-                    good = false;
-                }
-            } else {
-                // The layer surface is alive but it got unmapped.
-                good = false;
-            }
+            // The layer surface can be alive but unmapped.
+            good &= self.synoik.mapped_layer_surfaces.contains_key(surface);
 
             if !good {
                 self.synoik.layer_shell_on_demand_focus = None;
@@ -3946,8 +3939,7 @@ impl State {
                         return None;
                     }
 
-                    let mapped = self.synoik.mapped_layer_surfaces.get(surface)?;
-                    if mapped.place_within_backdrop() {
+                    if !self.synoik.mapped_layer_surfaces.contains_key(surface) {
                         return None;
                     }
 
@@ -4344,7 +4336,6 @@ impl State {
         let mut output_config_changed = false;
         let mut preserved_output_config = None;
         let mut window_rules_changed = false;
-        let mut layer_rules_changed = false;
         let mut shaders_changed = false;
         let mut cursor_inactivity_timeout_changed = false;
         let mut xwls_changed = false;
@@ -4405,10 +4396,6 @@ impl State {
 
         if config.window_rules != old_config.window_rules {
             window_rules_changed = true;
-        }
-
-        if config.layer_rules != old_config.layer_rules {
-            layer_rules_changed = true;
         }
 
         if config.animations.window_resize.custom_shader
@@ -4522,10 +4509,6 @@ impl State {
 
         if window_rules_changed {
             self.synoik.recompute_window_rules();
-        }
-
-        if layer_rules_changed {
-            self.synoik.recompute_layer_rules();
         }
 
         if shaders_changed {
@@ -9463,7 +9446,6 @@ impl Synoik {
             let _span = tracy_client::span!("startup timeout");
             state.synoik.is_at_startup = false;
             state.synoik.recompute_window_rules();
-            state.synoik.recompute_layer_rules();
             None
         });
 
@@ -10134,7 +10116,7 @@ impl Synoik {
                 });
 
                 if let Some(mapped) = self.mapped_layer_surfaces.get_mut(layer) {
-                    mapped.update_sizes(output_size, scale.fractional_scale());
+                    mapped.update_scale(scale.fractional_scale());
                 }
             }
             layer_map.arrange();
@@ -10633,11 +10615,10 @@ impl Synoik {
                 .layers_on(layer)
                 .rev()
                 .find_map(|layer| {
-                    let mapped = self.mapped_layer_surfaces.get(layer)?;
+                    self.mapped_layer_surfaces.get(layer)?;
 
-                    let mut layer_pos_within_output =
+                    let layer_pos_within_output =
                         layers.layer_geometry(layer).unwrap().loc.to_f64();
-                    layer_pos_within_output += mapped.bob_offset();
 
                     let surface_type = if popup {
                         WindowSurfaceType::POPUP
@@ -10684,14 +10665,10 @@ impl Synoik {
                 .layers_on(layer)
                 .rev()
                 .find_map(|layer_surface| {
-                    let mapped = self.mapped_layer_surfaces.get(layer_surface)?;
-                    if mapped.place_within_backdrop() {
-                        return None;
-                    }
+                    self.mapped_layer_surfaces.get(layer_surface)?;
 
                     let mut layer_pos_within_output =
                         layers.layer_geometry(layer_surface).unwrap().loc.to_f64();
-                    layer_pos_within_output += mapped.bob_offset();
 
                     // Background and bottom layers move together with the workspaces.
                     let mon = self.layout.monitor_for_output(output)?;
@@ -11090,14 +11067,10 @@ impl Synoik {
                 .layers_on(layer)
                 .rev()
                 .find_map(|layer_surface| {
-                    let mapped = self.mapped_layer_surfaces.get(layer_surface)?;
-                    if mapped.place_within_backdrop() {
-                        return None;
-                    }
+                    self.mapped_layer_surfaces.get(layer_surface)?;
 
                     let mut layer_pos_within_output =
                         layers.layer_geometry(layer_surface).unwrap().loc.to_f64();
-                    layer_pos_within_output += mapped.bob_offset();
 
                     // Background and bottom layers move together with the workspaces.
                     if matches!(layer, Layer::Background | Layer::Bottom) {
@@ -12304,19 +12277,6 @@ impl Synoik {
             self.output_state[output].screen_transition.is_some(),
         );
 
-        // Also check layer surfaces. Still guarded on the set being otherwise empty:
-        // the scan walks every layer surface on the output and the answer cannot
-        // change whether we redraw, only why.
-        if causes.is_empty() {
-            causes.set(
-                AnimCauses::LAYER_SURFACE,
-                layer_map_for_output(output)
-                    .layers()
-                    .filter_map(|surface| self.mapped_layer_surfaces.get(surface))
-                    .any(|mapped| mapped.are_animations_ongoing()),
-            );
-        }
-
         causes
     }
 
@@ -12818,10 +12778,6 @@ impl Synoik {
 
     pub fn update_shaders(&mut self) {
         self.layout.update_shaders();
-
-        for mapped in self.mapped_layer_surfaces.values_mut() {
-            mapped.update_shaders();
-        }
     }
 
     /// Throw away the thumbnail strip's offscreen texture, so the next render composites the
@@ -13833,31 +13789,19 @@ impl Synoik {
         // We use macros instead of closures to avoid borrowing issues (renderer and push() go
         // into different functions).
         macro_rules! push_popups_from_layer {
-            ($layer:expr, $ns:expr, $backdrop:expr, $push:expr) => {{
-                self.render_layer_popups(ctx.r(), $ns, &layer_map, $layer, $backdrop, $push);
-            }};
-            ($layer:expr, true) => {{
-                push_popups_from_layer!($layer, None, true, &mut |elem| push(elem.into()));
-            }};
             ($layer:expr, $ns:expr, $push:expr) => {{
-                push_popups_from_layer!($layer, $ns, false, $push);
+                self.render_layer_popups(ctx.r(), $ns, &layer_map, $layer, $push);
             }};
             ($layer:expr) => {{
-                push_popups_from_layer!($layer, None, false, &mut |elem| push(elem.into()));
+                push_popups_from_layer!($layer, None, &mut |elem| push(elem.into()));
             }};
         }
         macro_rules! push_normal_from_layer {
-            ($layer:expr, $ns:expr, $backdrop:expr, $push:expr) => {{
-                self.render_layer_normal(ctx.r(), $ns, &layer_map, $layer, $backdrop, $push);
-            }};
-            ($layer:expr, true) => {{
-                push_normal_from_layer!($layer, None, true, &mut |elem| { push(elem.into()) });
-            }};
             ($layer:expr, $ns:expr, $push:expr) => {{
-                push_normal_from_layer!($layer, $ns, false, $push);
+                self.render_layer_normal(ctx.r(), $ns, &layer_map, $layer, $push);
             }};
             ($layer:expr) => {{
-                push_normal_from_layer!($layer, None, false, &mut |elem| { push(elem.into()) });
+                push_normal_from_layer!($layer, None, &mut |elem| { push(elem.into()) });
             }};
         }
 
@@ -14213,9 +14157,7 @@ impl Synoik {
         }
 
         // Then the backdrop.
-        push_popups_from_layer!(Layer::Background, true);
-        push_normal_from_layer!(Layer::Background, true);
-
+        //
         // The blurred wallpaper standing in for the flat `#overviewGroup` fill — see
         // [`OVERVIEW_BLUR_RADIUS`]. Only while the overview is up: on the desktop a workspace
         // covers the output edge to edge, so the backdrop is invisible and this would be a
@@ -14245,34 +14187,14 @@ impl Synoik {
         push(backdrop);
     }
 
-    /// Checks if any background layer surface has `block_out_from` set.
-    pub fn has_blocked_out_background_layers(&self, output: &Output) -> bool {
-        let layer_map = layer_map_for_output(output);
-        for for_backdrop in [false, true] {
-            for (mapped, _geo) in
-                self.layers_in_render_order(&layer_map, Layer::Background, for_backdrop)
-            {
-                if mapped.rules().block_out_from.is_some() {
-                    return true;
-                }
-            }
-        }
-        false
-    }
-
     fn layers_in_render_order<'a>(
         &'a self,
         layer_map: &'a LayerMap,
         layer: Layer,
-        for_backdrop: bool,
     ) -> impl Iterator<Item = (&'a MappedLayer, Rectangle<i32, Logical>)> {
         // LayerMap returns layers in reverse stacking order.
         layer_map.layers_on(layer).rev().filter_map(move |surface| {
             let mapped = self.mapped_layer_surfaces.get(surface)?;
-
-            if for_backdrop != mapped.place_within_backdrop() {
-                return None;
-            }
 
             let geo = layer_map.layer_geometry(surface)?;
             Some((mapped, geo))
@@ -14286,10 +14208,9 @@ impl Synoik {
         ns: Option<usize>,
         layer_map: &LayerMap,
         layer: Layer,
-        for_backdrop: bool,
         push: &mut dyn FnMut(LayerSurfaceRenderElement),
     ) {
-        for (mapped, geo) in self.layers_in_render_order(layer_map, layer, for_backdrop) {
+        for (mapped, geo) in self.layers_in_render_order(layer_map, layer) {
             let loc = geo.loc.to_f64();
             mapped.render_normal(ctx.r(), ns, loc, push);
         }
@@ -14302,10 +14223,9 @@ impl Synoik {
         ns: Option<usize>,
         layer_map: &LayerMap,
         layer: Layer,
-        for_backdrop: bool,
         push: &mut dyn FnMut(LayerSurfaceRenderElement),
     ) {
-        for (mapped, geo) in self.layers_in_render_order(layer_map, layer, for_backdrop) {
+        for (mapped, geo) in self.layers_in_render_order(layer_map, layer) {
             let loc = geo.loc.to_f64();
             mapped.render_popups(ctx.r(), ns, loc, push);
         }
@@ -16757,28 +16677,6 @@ impl Synoik {
             }
             changed
         };
-
-        if changed {
-            // FIXME: granular.
-            self.queue_redraw_all();
-        }
-    }
-
-    pub fn recompute_layer_rules(&mut self) {
-        let _span = tracy_client::span!("Synoik::recompute_layer_rules");
-
-        let mut changed = false;
-        {
-            let config = self.config.borrow();
-            let rules = &config.layer_rules;
-
-            for mapped in self.mapped_layer_surfaces.values_mut() {
-                if mapped.recompute_layer_rules(rules, self.is_at_startup) {
-                    changed = true;
-                    mapped.update_config(&config);
-                }
-            }
-        }
 
         if changed {
             // FIXME: granular.
