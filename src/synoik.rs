@@ -10320,6 +10320,44 @@ impl Synoik {
         Some((output, pos_within_output))
     }
 
+    /// [`Self::output_under`] for the shell chrome that sits below the `Overlay` layer — the
+    /// panel, its popovers, the banner, the dock and the overview's widgets. `None` where an
+    /// `Overlay` surface covers the point, so what is not on top is neither hovered nor pressed.
+    pub fn chrome_under(&self, pos: Point<f64, Logical>) -> Option<(&Output, Point<f64, Logical>)> {
+        self.output_under(pos)
+            .filter(|(output, pos)| !self.is_overlay_layer_under(output, *pos))
+    }
+
+    /// Whether an `Overlay` layer surface, or a popup of one, is on screen at this point.
+    pub fn is_overlay_layer_under(
+        &self,
+        output: &Output,
+        pos_within_output: Point<f64, Logical>,
+    ) -> bool {
+        // The shield covers the whole layer.
+        !self.screen_is_covered() && self.is_layer_under(output, pos_within_output, Layer::Overlay)
+    }
+
+    /// Whether a surface on this layer, or a popup of one, takes input at this point. For the
+    /// layers fixed to the output (`Top` and `Overlay`): the others move with the workspaces.
+    fn is_layer_under(
+        &self,
+        output: &Output,
+        pos_within_output: Point<f64, Logical>,
+        layer: Layer,
+    ) -> bool {
+        let layers = layer_map_for_output(output);
+        let under = layers.layers_on(layer).any(|surface| {
+            self.mapped_layer_surfaces.contains_key(surface)
+                && layers.layer_geometry(surface).is_some_and(|geo| {
+                    surface
+                        .surface_under(pos_within_output - geo.loc.to_f64(), WindowSurfaceType::ALL)
+                        .is_some()
+                })
+        });
+        under
+    }
+
     /// How far the top panel is slid off the top of `output`: 0 fully down, 1 fully gone over a
     /// fullscreen window. See [`Monitor::panel_hidden_fraction`] for the shape and the GNOME
     /// divergence (GNOME toggles `panelBox.visible` outright, `js/ui/layout.js:983`).
@@ -10516,7 +10554,7 @@ impl Synoik {
             return;
         }
         match self
-            .output_under(pos)
+            .chrome_under(pos)
             .map(|(output, p)| (output.clone(), p))
         {
             Some((output, pos_within_output)) => {
@@ -10609,44 +10647,12 @@ impl Synoik {
         // consistent with the visuals.
 
         // Check if some layer-shell surface is on top.
-        let layers = layer_map_for_output(output);
-        let layer_surface_under = |layer, popup| {
-            layers
-                .layers_on(layer)
-                .rev()
-                .find_map(|layer| {
-                    self.mapped_layer_surfaces.get(layer)?;
-
-                    let layer_pos_within_output =
-                        layers.layer_geometry(layer).unwrap().loc.to_f64();
-
-                    let surface_type = if popup {
-                        WindowSurfaceType::POPUP
-                    } else {
-                        WindowSurfaceType::TOPLEVEL
-                    } | WindowSurfaceType::SUBSURFACE;
-                    layer.surface_under(pos_within_output - layer_pos_within_output, surface_type)
-                })
-                .is_some()
-        };
-
-        let layer_toplevel_under = |layer| layer_surface_under(layer, false);
-        let layer_popup_under = |layer| layer_surface_under(layer, true);
-
-        if layer_popup_under(Layer::Overlay) || layer_toplevel_under(Layer::Overlay) {
+        if self.is_layer_under(output, pos_within_output, Layer::Overlay) {
             return true;
         }
 
         let mon = self.layout.monitor_for_output(output).unwrap();
-        if mon.render_above_top_layer() {
-            return false;
-        }
-
-        if layer_popup_under(Layer::Top) || layer_toplevel_under(Layer::Top) {
-            return true;
-        }
-
-        false
+        !mon.render_above_top_layer() && self.is_layer_under(output, pos_within_output, Layer::Top)
     }
 
     pub fn is_layout_obscured_under(
@@ -11037,13 +11043,18 @@ impl Synoik {
             return rv;
         }
 
+        // The `Overlay` layer is above the banner and the overview's dash, so where it covers them
+        // the pointer is the client's.
+        let overlay_covers = self.is_overlay_layer_under(output, pos_within_output);
+
         // A visible notification banner sits above the windows and takes the pointer: while it's
         // under the cursor, suppress the window beneath it so the app can't keep pointer focus and
         // paint its own cursor (e.g. an I-beam) over the banner. Its own clicks/hover are handled
         // separately (`NotificationBanner::hit_test`), and it is blocked while a popover is open.
-        if self
-            .notification_banner
-            .pointer_inside(output, pos_within_output)
+        if !overlay_covers
+            && self
+                .notification_banner
+                .pointer_inside(output, pos_within_output)
         {
             return rv;
         }
@@ -11051,7 +11062,8 @@ impl Synoik {
         // While the overview is open, the dash sits above the zoomed workspaces and
         // takes the pointer — suppress the window beneath it (same reason as the
         // banner). Its own clicks/hover are handled in the input path.
-        if self.layout.is_overview_open()
+        if !overlay_covers
+            && self.layout.is_overview_open()
             && self
                 .layout
                 .controls_layout_for_output(output)
@@ -13555,6 +13567,29 @@ impl Synoik {
         self.switcher
             .render_output(self, output, ctx.r(), &mut |elem| push(elem.into()));
 
+        // The OSD raises itself above everything else on show
+        // (`js/ui/osdWindow.js:98` lifts it to the top of `uiGroup`), so it is
+        // pushed before the panel and its popovers — earlier push = higher z.
+        if self.layout.is_gnome_mode() {
+            for element in self.osd.render(ctx.renderer, &self.icon_cache, output) {
+                push(element.into());
+            }
+        }
+
+        // The `Overlay` layer is for what must not be covered — a lock-style prompt, an area
+        // selector, an on-screen keyboard — so it goes over all the shell's resting chrome.
+        // `Self::chrome_under` is the input half of this. Scoped: the chrome below may want the
+        // layer map for itself.
+        {
+            let layer_map = layer_map_for_output(output);
+            self.render_layer_popups(ctx.r(), None, &layer_map, Layer::Overlay, &mut |elem| {
+                push(elem.into())
+            });
+            self.render_layer_normal(ctx.r(), None, &layer_map, Layer::Overlay, &mut |elem| {
+                push(elem.into())
+            });
+        }
+
         // The GNOME top panel sits above the windows (but below the transient
         // overlays above). It stays up during the overview, matching gnome-shell.
         // This is after the lock/screenshot early-returns, so it is hidden there.
@@ -13570,12 +13605,6 @@ impl Synoik {
                     mon.app_expose_progress().unwrap_or(0.),
                 )
             });
-            // The OSD raises itself above everything else on show
-            // (`js/ui/osdWindow.js:98` lifts it to the top of `uiGroup`), so it is
-            // pushed before the panel and its popovers — earlier push = higher z.
-            for element in self.osd.render(ctx.renderer, &self.icon_cache, output) {
-                push(element.into());
-            }
             // Slid up off the top edge over a fullscreen window, and with it its popovers — see
             // `panel_hidden_fraction`. The OSD above is deliberately outside this: it is not
             // `trackFullscreen` chrome and shows over fullscreen windows in GNOME too.
@@ -13804,10 +13833,6 @@ impl Synoik {
                 push_normal_from_layer!($layer, None, &mut |elem| { push(elem.into()) });
             }};
         }
-
-        // The overlay layer elements go next.
-        push_popups_from_layer!(Layer::Overlay);
-        push_normal_from_layer!(Layer::Overlay);
 
         // When rendering above the top layer, we put the regular monitor elements first.
         // Otherwise, we will render all layer-shell pop-ups and the top layer on top.

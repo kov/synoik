@@ -3,12 +3,15 @@
 // From niri, copyright Ivan Molodetskikh and the niri contributors.
 
 use insta::assert_snapshot;
+use smithay::backend::input::ButtonState;
 use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
 use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::{
     Anchor, KeyboardInteractivity,
 };
+use smithay::utils::Point;
 use wayland_client::protocol::wl_surface::WlSurface;
 
+use super::gnome::{pointer_motion_to, BTN_LEFT};
 use super::*;
 use crate::synoik::KeyboardFocus;
 use crate::tests::client::{ClientId, LayerConfigureProps, LayerMargin};
@@ -348,4 +351,69 @@ fn only_layers_above_the_windows_take_focus_on_map() {
         map_layer(&mut f, id, layer, (200, 40), on_demand(Anchor::Bottom));
         assert_eq!(layer_has_keyboard(&mut f), takes, "{layer:?}");
     }
+}
+
+/// An `Overlay` surface is above the panel, so where it covers a panel button the pointer is the
+/// client's: the button neither lights up nor takes the press. A `Top` one is under the panel.
+#[test]
+fn an_overlay_surface_takes_the_pointer_from_the_panel() {
+    for (layer, covers) in [(Layer::Top, false), (Layer::Overlay, true)] {
+        let mut f = Fixture::new();
+        f.add_output(1, (1920, 1080));
+        let id = f.add_client();
+        map_layer(
+            &mut f,
+            id,
+            layer,
+            (600, 200),
+            LayerConfigureProps {
+                anchor: Some(Anchor::Top | Anchor::Left),
+                exclusive_zone: Some(-1),
+                ..Default::default()
+            },
+        );
+
+        let output = f.synoik_output(1);
+        let ws = f.synoik().workspace_state_for(&output);
+        let button = f.synoik().panel.activities_rect(ws);
+        let (x, y) = (button.loc.x + button.size.w / 2., button.size.h / 2.);
+        pointer_motion_to(&mut f, x, y);
+        f.settle();
+        assert_eq!(f.synoik().panel.hovered_role().is_none(), covers);
+        assert!(f.synoik().pointer_contents.layer.is_some());
+
+        f.pointer_button(BTN_LEFT, ButtonState::Pressed);
+        f.pointer_button(BTN_LEFT, ButtonState::Released);
+        assert_eq!(f.synoik().layout.is_overview_open(), !covers, "{layer:?}");
+    }
+}
+
+/// With a popover open the shell holds the pointer, but a press on an `Overlay` surface over the
+/// popover dismisses it rather than reaching a control nobody can see.
+#[test]
+fn a_press_on_an_overlay_surface_misses_the_popover_beneath() {
+    let mut f = Fixture::new();
+    f.add_output(1, (1920, 1080));
+    let id = f.add_client();
+
+    let clock = f.synoik().panel.date_menu_rect(1920.).unwrap();
+    pointer_motion_to(&mut f, clock.loc.x + clock.size.w / 2., 10.);
+    f.pointer_button(BTN_LEFT, ButtonState::Pressed);
+    f.pointer_button(BTN_LEFT, ButtonState::Released);
+    f.settle();
+    assert!(f.synoik().panel_popover.grabs_input());
+    let output = f.synoik_output(1);
+    let inside = Point::from((clock.loc.x + clock.size.w / 2., 200.));
+    assert!(f.synoik().panel_popover.contains(&output, inside));
+
+    let props = LayerConfigureProps {
+        anchor: Some(Anchor::Top | Anchor::Right),
+        exclusive_zone: Some(-1),
+        ..Default::default()
+    };
+    map_layer(&mut f, id, Layer::Overlay, (1200, 1000), props);
+    pointer_motion_to(&mut f, inside.x, inside.y);
+    f.pointer_button(BTN_LEFT, ButtonState::Pressed);
+    f.pointer_button(BTN_LEFT, ButtonState::Released);
+    assert!(!f.synoik().panel_popover.grabs_input());
 }

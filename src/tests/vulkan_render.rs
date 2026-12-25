@@ -19,6 +19,8 @@ use smithay::backend::input::ButtonState;
 use smithay::backend::renderer::element::{Element, RenderElement};
 use smithay::backend::renderer::{Bind, Color32F, ExportMem, Frame, Renderer};
 use smithay::output::Output;
+use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
+use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::Anchor;
 use smithay::utils::{
     Buffer as BufferCoord, Logical, Physical, Point, Rectangle, Scale, Size, Transform,
 };
@@ -26,7 +28,7 @@ use synoik_config::{Action, Config, CornerRadius, WindowRule};
 use wayland_client::protocol::wl_shm;
 use wayland_client::protocol::wl_surface::WlSurface;
 
-use super::client::ClientId;
+use super::client::{ClientId, LayerConfigureProps};
 use super::fixture::Fixture;
 use super::gnome::{map_window_for_app, BTN_LEFT};
 use crate::render_helpers::vulkan::VulkanRenderer;
@@ -17486,4 +17488,53 @@ fn vulkan_renders_the_on_screen_keyboard() {
     let (pixels, w, _h) = render_output_vulkan(&mut f, &output);
     let corner = at(&pixels, w, first.loc + Point::from((3., 3.)));
     assert!(close(corner, [46, 46, 51]), "no cap: {corner:?}");
+}
+
+/// Map a `w`×`h` layer surface of a solid colour at the top left, over whatever zone is reserved.
+fn map_solid_layer(
+    f: &mut Fixture,
+    id: ClientId,
+    layer: Layer,
+    (w, h): (u16, u16),
+    color: [u32; 4],
+) -> WlSurface {
+    let l = f.client(id).create_layer(None, layer, "solid");
+    let surface = l.surface.clone();
+    l.set_configure_props(LayerConfigureProps {
+        anchor: Some(Anchor::Top | Anchor::Left),
+        exclusive_zone: Some(-1),
+        size: Some((u32::from(w), u32::from(h))),
+        ..Default::default()
+    });
+    l.commit();
+    f.roundtrip(id);
+
+    let l = f.client(id).layer(&surface);
+    l.attach_solid_buffer(color[0], color[1], color[2], color[3]);
+    l.set_size(w, h);
+    l.ack_last_and_commit();
+    f.double_roundtrip(id);
+    surface
+}
+
+/// The `Overlay` layer is drawn over the panel, and `Top` under it.
+#[test]
+fn vulkan_overlay_layer_covers_the_panel() {
+    for (layer, covers) in [(Layer::Top, false), (Layer::Overlay, true)] {
+        let Some((mut f, id, _)) = window_fixture_with_client(GREEN, true, None) else {
+            return;
+        };
+        let output = f.synoik_output(1);
+        map_solid_layer(&mut f, id, layer, (300, 200), RED);
+
+        let ws = f.synoik().workspace_state_for(&output);
+        let button = f.synoik().panel.activities_rect(ws);
+        let (pixels, w, _) = render_output_vulkan(&mut f, &output);
+        let panel_shows = (0..button.size.w as i32)
+            .flat_map(|x| (0..button.size.h as i32).map(move |y| (x, y)))
+            .any(|(x, y)| px(&pixels, w, button.loc.x as i32 + x, y) != [255, 0, 0, 255]);
+        assert_eq!(panel_shows, !covers, "{layer:?}");
+        // Below the panel nothing is over it either way.
+        assert_eq!(px(&pixels, w, 150, 150), [255, 0, 0, 255], "{layer:?}");
+    }
 }

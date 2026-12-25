@@ -6326,7 +6326,7 @@ impl State {
         let hovered = key_selection.or_else(|| {
             (self.synoik.layout.is_overview_open() || self.synoik.layout.is_app_expose_open())
                 .then(|| {
-                    let (output, p) = self.synoik.output_under(pos)?;
+                    let (output, p) = self.synoik.chrome_under(pos)?;
                     let output = output.clone();
                     match self.synoik.layout.window_under(&output, p) {
                         Some((window, _)) => Some(LayoutElement::id(window).clone()),
@@ -6492,7 +6492,7 @@ impl State {
         }
 
         let role = if self.synoik.layout.is_gnome_mode() {
-            self.synoik.output_under(pos).and_then(|(output, p)| {
+            self.synoik.chrome_under(pos).and_then(|(output, p)| {
                 // A panel hidden over a fullscreen window is out of the pick entirely, so it
                 // cannot be hovered either (`Synoik::panel_takes_input_on`).
                 if !self.synoik.panel_takes_input_on(output) {
@@ -6550,7 +6550,7 @@ impl State {
                 _ => (None, None, None, None),
             }
         } else if overview_visible {
-            match self.synoik.output_under(pos) {
+            match self.synoik.chrome_under(pos) {
                 Some((output, p)) => match self.synoik.layout.controls_layout_for_output(output) {
                     Some(controls) => (
                         self.synoik
@@ -6572,7 +6572,7 @@ impl State {
             // The overview is shut, but the dock may still have the dash on screen — and it is
             // the same dash, tracking hover the same way. Nothing else of the overview is up.
             // A poke narrows that to the urgent icons, so hover matches what can be clicked.
-            match self.synoik.output_under(pos) {
+            match self.synoik.chrome_under(pos) {
                 Some((output, p)) => (
                     self.synoik
                         .dash_area(output)
@@ -6604,7 +6604,7 @@ impl State {
         if folder_open {
             let under = self
                 .synoik
-                .output_under(pos)
+                .chrome_under(pos)
                 .map(|(output, p)| (output_size(output), p));
             let (view, p) = match under {
                 Some((size, p)) => (Rectangle::from_size(size), Some(p)),
@@ -6641,7 +6641,7 @@ impl State {
         // `_window-picker.scss:46-48`).
         let close_hovered = self
             .synoik
-            .output_under(pos)
+            .chrome_under(pos)
             .map(|(output, p)| (output.clone(), p))
             .and_then(|(output, p)| self.preview_close_under(&output, p));
         if self.synoik.preview_close_hovered != close_hovered {
@@ -6671,7 +6671,7 @@ impl State {
         if self.synoik.layout.is_gnome_mode() {
             let at = self
                 .synoik
-                .output_under(pos)
+                .chrome_under(pos)
                 .map(|(output, p)| (output.clone(), p));
             let inside = at.as_ref().is_some_and(|(output, p)| {
                 self.synoik.notification_banner.pointer_inside(output, *p)
@@ -6700,7 +6700,7 @@ impl State {
         if !grabbed {
             let chrome = self
                 .synoik
-                .output_under(pos)
+                .chrome_under(pos)
                 .is_some_and(|(output, p)| self.synoik.is_desktop_chrome_under(output, p));
             if chrome {
                 self.synoik
@@ -6745,7 +6745,12 @@ impl State {
             if let Some((output, p)) = self.synoik.output_under(pos).map(|(o, p)| (o.clone(), p)) {
                 // Highlight the control under the pointer (or clear it when the
                 // pointer leaves the popover content).
-                if self.synoik.panel_popover.pointer_hover(&output, p) {
+                let hover = if self.synoik.is_overlay_layer_under(&output, p) {
+                    Point::from((-1., -1.))
+                } else {
+                    p
+                };
+                if self.synoik.panel_popover.pointer_hover(&output, hover) {
                     self.synoik.queue_redraw_all();
                 }
                 // While a quick-settings slider is being dragged, route motion to it.
@@ -9376,7 +9381,7 @@ impl State {
                     let location = pointer.current_location();
                     let under = self
                         .synoik
-                        .output_under(location)
+                        .chrome_under(location)
                         .map(|(o, p)| (o.clone(), p));
                     if let Some((output, pos)) = under {
                         if self.overview_hit(&output, pos).as_ref() == Some(&hit) {
@@ -9472,7 +9477,7 @@ impl State {
                 let location = pointer.current_location();
                 let under = self
                     .synoik
-                    .output_under(location)
+                    .chrome_under(location)
                     .map(|(o, p)| (o.clone(), p));
 
                 // An open popover (dateMenu calendar, quick settings, …) grabs pointer clicks: a
@@ -10056,7 +10061,7 @@ impl State {
             let location = pointer.current_location();
             let target = self
                 .synoik
-                .output_under(location)
+                .chrome_under(location)
                 .map(|(output, pos)| (output.clone(), pos));
             if let Some((output, pos)) = target {
                 if self.synoik.panel_popover.contains(&output, pos) {
@@ -10084,7 +10089,7 @@ impl State {
         {
             let target = self
                 .synoik
-                .output_under(pointer.current_location())
+                .chrome_under(pointer.current_location())
                 .map(|(output, pos)| (output.clone(), pos));
             if let Some((output, pos)) = target {
                 if let Some(controls) = self.synoik.layout.controls_layout_for_output(&output) {
@@ -10121,7 +10126,7 @@ impl State {
         {
             let target = self
                 .synoik
-                .output_under(pointer.current_location())
+                .chrome_under(pointer.current_location())
                 .map(|(output, pos)| (output.clone(), pos));
             if let Some((output, pos)) = target {
                 if let Some(controls) = self.synoik.layout.controls_layout_for_output(&output) {
@@ -10205,7 +10210,7 @@ impl State {
             let location = pointer.current_location();
             let over_indicator = self
                 .synoik
-                .output_under(location)
+                .chrome_under(location)
                 .map(|(output, pos)| {
                     if !self.synoik.panel_takes_input_on(output) {
                         return false;
@@ -10247,7 +10252,7 @@ impl State {
             let location = pointer.current_location();
             let over = self
                 .synoik
-                .output_under(location)
+                .chrome_under(location)
                 .and_then(|(output, pos)| {
                     let output_w = output_size(output).w;
                     self.synoik
@@ -10293,7 +10298,7 @@ impl State {
             let location = pointer.current_location();
             let over_volume = self
                 .synoik
-                .output_under(location)
+                .chrome_under(location)
                 .and_then(|(output, pos)| {
                     let output_w = output_size(output).w;
                     self.synoik

@@ -1370,6 +1370,12 @@ impl LayerSurface {
         }
     }
 
+    /// [`Window::attach_solid_buffer`], for a layer surface.
+    pub fn attach_solid_buffer(&self, r: u32, g: u32, b: u32, a: u32) {
+        let buffer = self.spbm.create_u32_rgba_buffer(r, g, b, a, &self.qh, ());
+        self.surface.attach(Some(&buffer), 0, 0);
+    }
+
     pub fn attach_new_buffer(&self) {
         let buffer = self.spbm.create_u32_rgba_buffer(0, 0, 0, 0, &self.qh, ());
         self.surface.attach(Some(&buffer), 0, 0);
