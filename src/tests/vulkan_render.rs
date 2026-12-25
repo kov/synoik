@@ -17538,3 +17538,37 @@ fn vulkan_overlay_layer_covers_the_panel() {
         assert_eq!(px(&pixels, w, 150, 150), [255, 0, 0, 255], "{layer:?}");
     }
 }
+
+/// A client's `Top` bar fades with the desktop as the overview opens, and is gone once it is open.
+#[test]
+fn vulkan_a_top_layer_bar_fades_out_as_the_overview_opens() {
+    let Some((mut f, id, _)) = window_fixture_with_client(GREEN, true, None) else {
+        return;
+    };
+    let output = f.synoik_output(1);
+    map_solid_layer(&mut f, id, Layer::Top, (300, 200), RED);
+    f.synoik_complete_animations();
+    f.freeze_clock();
+
+    let red_at = |f: &mut Fixture| {
+        f.synoik().advance_animations();
+        let (pixels, w, _) = render_output_vulkan(f, &output);
+        px(&pixels, w, 40, 150)
+    };
+    assert_eq!(red_at(&mut f), [255, 0, 0, 255]);
+
+    f.synoik().layout.open_overview();
+    let mut samples = Vec::new();
+    for _ in 0..8 {
+        f.advance_clock(Duration::from_millis(100));
+        samples.push(red_at(&mut f));
+    }
+    let pure = |p: &[u8; 4]| p[0] == 255 && p[1] == 0 && p[2] == 0;
+    let settled = *samples.last().unwrap();
+    assert!(!pure(&settled), "still there: {settled:?}");
+    // On the way it is neither: a mix of the bar and what is behind it.
+    assert!(
+        samples.iter().any(|p| !pure(p) && p[0] > settled[0] + 20),
+        "it popped instead of fading: {samples:?}"
+    );
+}

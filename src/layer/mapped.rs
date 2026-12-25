@@ -72,12 +72,13 @@ impl MappedLayer {
         ctx: RenderCtx,
         ns: Option<usize>,
         location: Point<f64, Logical>,
+        alpha: f32,
         push: &mut dyn FnMut(LayerSurfaceRenderElement),
     ) {
         // Layer surfaces don't have extra geometry like windows.
         let geometry = Rectangle::new(location, self.size);
         let surface = self.surface.wl_surface();
-        self.render_tree(ctx, ns, surface, Point::default(), geometry, push);
+        self.render_tree(ctx, ns, surface, Point::default(), geometry, alpha, push);
     }
 
     pub fn render_popups(
@@ -85,18 +86,21 @@ impl MappedLayer {
         mut ctx: RenderCtx,
         ns: Option<usize>,
         location: Point<f64, Logical>,
+        alpha: f32,
         push: &mut dyn FnMut(LayerSurfaceRenderElement),
     ) {
         for (popup, offset) in PopupManager::popups_for_surface(self.surface.wl_surface()) {
             let popup_geo = popup.geometry();
             let geometry = Rectangle::new(location + offset.to_f64(), popup_geo.size.to_f64());
             let surface_off = popup_geo.loc.upscale(-1).to_f64();
-            self.render_tree(ctx.r(), ns, popup.wl_surface(), surface_off, geometry, push);
+            let surface = popup.wl_surface();
+            self.render_tree(ctx.r(), ns, surface, surface_off, geometry, alpha, push);
         }
     }
 
     /// Push one surface tree, and the blur behind it if the client asked for one. `surface_off` is
     /// where the tree's origin sits relative to `geometry`.
+    #[allow(clippy::too_many_arguments)]
     fn render_tree(
         &self,
         ctx: RenderCtx,
@@ -104,6 +108,7 @@ impl MappedLayer {
         surface: &WlSurface,
         surface_off: Point<f64, Logical>,
         geometry: Rectangle<f64, Logical>,
+        alpha: f32,
         push: &mut dyn FnMut(LayerSurfaceRenderElement),
     ) {
         let scale = Scale::from(self.scale);
@@ -115,7 +120,7 @@ impl MappedLayer {
             surface,
             origin,
             scale,
-            1.,
+            alpha,
             Kind::ScanoutCandidate,
             &mut |elem| push(elem.into()),
         );
@@ -136,7 +141,10 @@ impl MappedLayer {
             CornerRadius::default(),
             BackgroundEffect::default(),
             false,
-            &mut |elem| push(elem.into()),
+            &mut |elem| {
+                let BackgroundEffectElement::FramebufferEffect(elem) = elem;
+                push(BackgroundEffectElement::from(elem.with_alpha(alpha)).into());
+            },
         );
     }
 }

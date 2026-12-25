@@ -3842,6 +3842,23 @@ impl State {
         self.move_cursor(center(geo).to_f64());
     }
 
+    /// Dismiss the popups holding a grab, and give back the input they held.
+    fn end_popup_grab(&mut self) {
+        let Some(mut state) = self.synoik.popup_grab.take() else {
+            return;
+        };
+        state.grab.ungrab(PopupUngrabStrategy::All);
+        if state.has_keyboard_grab {
+            let keyboard = self.synoik.seat.get_keyboard().unwrap();
+            keyboard.unset_grab(self);
+        }
+        self.synoik.seat.get_pointer().unwrap().unset_grab(
+            self,
+            SERIAL_COUNTER.next_serial(),
+            get_monotonic_time().as_millis() as u32,
+        );
+    }
+
     pub fn refresh_popup_grab(&mut self) {
         if let Some(grab) = &mut self.synoik.popup_grab {
             if grab.grab.has_ended() {
@@ -3858,6 +3875,19 @@ impl State {
             self.synoik.layout.is_overview_open() || self.synoik.layout.is_app_expose_open();
         if shell_view_open && !self.synoik.shell_view_had_focus {
             self.synoik.layer_shell_on_demand_focus = None;
+
+            // A menu open on a bar that is leaving goes with it. The focus change below only ends
+            // grabs that hold the keyboard, and one on a bar that takes none does not.
+            let on_hidden_layer = self.synoik.popup_grab.as_ref().is_some_and(|g| {
+                self.synoik.global_space.outputs().any(|output| {
+                    layer_map_for_output(output)
+                        .layer_for_surface(&g.root, WindowSurfaceType::TOPLEVEL)
+                        .is_some_and(|l| self.synoik.is_layer_surface_hidden(l, l.layer()))
+                })
+            });
+            if on_hidden_layer {
+                self.end_popup_grab();
+            }
         }
         self.synoik.shell_view_had_focus = shell_view_open;
 
@@ -3868,8 +3898,11 @@ impl State {
                 && surface.cached_state().keyboard_interactivity
                     == wlr_layer::KeyboardInteractivity::OnDemand;
 
-            // The layer surface can be alive but unmapped.
-            good &= self.synoik.mapped_layer_surfaces.contains_key(surface);
+            // The layer surface can be alive but unmapped, or faded out under the overview.
+            good &= self.synoik.mapped_layer_surfaces.contains_key(surface)
+                && !self
+                    .synoik
+                    .is_layer_surface_hidden(surface, surface.layer());
 
             if !good {
                 self.synoik.layer_shell_on_demand_focus = None;
@@ -3913,6 +3946,7 @@ impl State {
             let layer_grab = self.synoik.popup_grab.as_ref().and_then(|g| {
                 layers
                     .layer_for_surface(&g.root, WindowSurfaceType::TOPLEVEL)
+                    .filter(|l| !self.synoik.is_layer_surface_hidden(l, l.layer()))
                     .and_then(|l| l.can_receive_keyboard_focus().then(|| (&g.root, l.layer())))
             });
             let grab_on_layer = |layer: Layer| {
@@ -4086,7 +4120,7 @@ impl State {
                 }
             }
 
-            if let Some(grab) = self.synoik.popup_grab.as_mut() {
+            if let Some(grab) = &self.synoik.popup_grab {
                 if grab.has_keyboard_grab && Some(&grab.root) != focus.surface() {
                     trace!(
                         "grab root {:?} is not the new focus {:?}, ungrabbing",
@@ -4094,14 +4128,7 @@ impl State {
                         focus
                     );
 
-                    grab.grab.ungrab(PopupUngrabStrategy::All);
-                    keyboard.unset_grab(self);
-                    self.synoik.seat.get_pointer().unwrap().unset_grab(
-                        self,
-                        SERIAL_COUNTER.next_serial(),
-                        get_monotonic_time().as_millis() as u32,
-                    );
-                    self.synoik.popup_grab = None;
+                    self.end_popup_grab();
                 }
             }
 
@@ -10349,6 +10376,7 @@ impl Synoik {
         let layers = layer_map_for_output(output);
         let under = layers.layers_on(layer).any(|surface| {
             self.mapped_layer_surfaces.contains_key(surface)
+                && !self.is_layer_surface_hidden(surface, layer)
                 && layers.layer_geometry(surface).is_some_and(|geo| {
                     surface
                         .surface_under(pos_within_output - geo.loc.to_f64(), WindowSurfaceType::ALL)
@@ -10356,6 +10384,42 @@ impl Synoik {
                 })
         });
         under
+    }
+
+    /// How far the overview or App Exposé has opened on `output`: 0 is the desktop.
+    fn shell_view_progress(&self, output: &Output) -> f64 {
+        self.layout.monitor_for_output(output).map_or(0., |mon| {
+            f64::max(
+                mon.expose_progress().unwrap_or(0.),
+                mon.app_expose_progress().unwrap_or(0.),
+            )
+        })
+    }
+
+    /// Whether this surface leaves with the desktop when the overview or App Exposé opens: a bar
+    /// on the `Top` layer would lie across their controls, which know nothing of it. Its zone
+    /// stays reserved, so the windows do not move. One that holds the keyboard exclusively is a
+    /// launcher or a prompt the user is in the middle of, and stays.
+    fn fades_in_shell_view(surface: &LayerSurface, layer: Layer) -> bool {
+        layer == Layer::Top
+            && surface.cached_state().keyboard_interactivity
+                != wlr_layer::KeyboardInteractivity::Exclusive
+    }
+
+    /// Whether a mapped layer surface is out of the way of the overview or App Exposé. It takes
+    /// neither the pointer nor the keyboard from the moment they start to open.
+    pub fn is_layer_surface_hidden(&self, surface: &LayerSurface, layer: Layer) -> bool {
+        (self.layout.is_overview_open() || self.layout.is_app_expose_open())
+            && Self::fades_in_shell_view(surface, layer)
+    }
+
+    /// The drawn half of [`Self::is_layer_surface_hidden`], which follows the animation.
+    fn layer_surface_alpha(&self, surface: &LayerSurface, layer: Layer, output: &Output) -> f32 {
+        if Self::fades_in_shell_view(surface, layer) {
+            (1. - self.shell_view_progress(output)).clamp(0., 1.) as f32
+        } else {
+            1.
+        }
     }
 
     /// How far the top panel is slid off the top of `output`: 0 fully down, 1 fully gone over a
@@ -11080,6 +11144,9 @@ impl Synoik {
                 .rev()
                 .find_map(|layer_surface| {
                     self.mapped_layer_surfaces.get(layer_surface)?;
+                    if self.is_layer_surface_hidden(layer_surface, layer) {
+                        return None;
+                    }
 
                     let mut layer_pos_within_output =
                         layers.layer_geometry(layer_surface).unwrap().loc.to_f64();
@@ -13582,12 +13649,22 @@ impl Synoik {
         // layer map for itself.
         {
             let layer_map = layer_map_for_output(output);
-            self.render_layer_popups(ctx.r(), None, &layer_map, Layer::Overlay, &mut |elem| {
-                push(elem.into())
-            });
-            self.render_layer_normal(ctx.r(), None, &layer_map, Layer::Overlay, &mut |elem| {
-                push(elem.into())
-            });
+            self.render_layer_popups(
+                ctx.r(),
+                None,
+                &layer_map,
+                output,
+                Layer::Overlay,
+                &mut |elem| push(elem.into()),
+            );
+            self.render_layer_normal(
+                ctx.r(),
+                None,
+                &layer_map,
+                output,
+                Layer::Overlay,
+                &mut |elem| push(elem.into()),
+            );
         }
 
         // The GNOME top panel sits above the windows (but below the transient
@@ -13599,12 +13676,7 @@ impl Synoik {
             // The bar background fades out as the overview opens (`#panel:overview`),
             // so the overview backdrop runs unbroken behind it. App Exposé's backdrop is the
             // same blur, so it fades the bar the same way.
-            let overview_fade = self.layout.monitor_for_output(output).map_or(0., |mon| {
-                f64::max(
-                    mon.expose_progress().unwrap_or(0.),
-                    mon.app_expose_progress().unwrap_or(0.),
-                )
-            });
+            let overview_fade = self.shell_view_progress(output);
             // Slid up off the top edge over a fullscreen window, and with it its popovers — see
             // `panel_hidden_fraction`. The OSD above is deliberately outside this: it is not
             // `trackFullscreen` chrome and shows over fullscreen windows in GNOME too.
@@ -13819,7 +13891,7 @@ impl Synoik {
         // into different functions).
         macro_rules! push_popups_from_layer {
             ($layer:expr, $ns:expr, $push:expr) => {{
-                self.render_layer_popups(ctx.r(), $ns, &layer_map, $layer, $push);
+                self.render_layer_popups(ctx.r(), $ns, &layer_map, output, $layer, $push);
             }};
             ($layer:expr) => {{
                 push_popups_from_layer!($layer, None, &mut |elem| push(elem.into()));
@@ -13827,7 +13899,7 @@ impl Synoik {
         }
         macro_rules! push_normal_from_layer {
             ($layer:expr, $ns:expr, $push:expr) => {{
-                self.render_layer_normal(ctx.r(), $ns, &layer_map, $layer, $push);
+                self.render_layer_normal(ctx.r(), $ns, &layer_map, output, $layer, $push);
             }};
             ($layer:expr) => {{
                 push_normal_from_layer!($layer, None, &mut |elem| { push(elem.into()) });
@@ -14232,12 +14304,15 @@ impl Synoik {
         mut ctx: RenderCtx,
         ns: Option<usize>,
         layer_map: &LayerMap,
+        output: &Output,
         layer: Layer,
         push: &mut dyn FnMut(LayerSurfaceRenderElement),
     ) {
         for (mapped, geo) in self.layers_in_render_order(layer_map, layer) {
-            let loc = geo.loc.to_f64();
-            mapped.render_normal(ctx.r(), ns, loc, push);
+            let alpha = self.layer_surface_alpha(mapped.surface(), layer, output);
+            if alpha > 0. {
+                mapped.render_normal(ctx.r(), ns, geo.loc.to_f64(), alpha, push);
+            }
         }
     }
 
@@ -14247,12 +14322,15 @@ impl Synoik {
         mut ctx: RenderCtx,
         ns: Option<usize>,
         layer_map: &LayerMap,
+        output: &Output,
         layer: Layer,
         push: &mut dyn FnMut(LayerSurfaceRenderElement),
     ) {
         for (mapped, geo) in self.layers_in_render_order(layer_map, layer) {
-            let loc = geo.loc.to_f64();
-            mapped.render_popups(ctx.r(), ns, loc, push);
+            let alpha = self.layer_surface_alpha(mapped.surface(), layer, output);
+            if alpha > 0. {
+                mapped.render_popups(ctx.r(), ns, geo.loc.to_f64(), alpha, push);
+            }
         }
     }
 

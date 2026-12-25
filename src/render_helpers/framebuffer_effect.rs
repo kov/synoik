@@ -36,6 +36,7 @@ pub struct FramebufferEffectElement {
     /// GNOME's logical radius by the output scale. `None` leaves the capture unblurred.
     blur_radius: Option<f64>,
     finish: Finish,
+    alpha: f32,
 }
 
 impl FramebufferEffect {
@@ -84,7 +85,16 @@ impl FramebufferEffect {
             scale: params.scale as f32,
             blur_radius,
             finish,
+            alpha: 1.,
         }
+    }
+}
+
+impl FramebufferEffectElement {
+    /// Composite the effect at `alpha`, for a surface that is fading.
+    pub fn with_alpha(mut self, alpha: f32) -> Self {
+        self.alpha = alpha;
+        self
     }
 }
 
@@ -105,6 +115,10 @@ impl Element for FramebufferEffectElement {
 
     fn geometry(&self, scale: Scale<f64>) -> Rectangle<i32, Physical> {
         self.geometry.to_physical_precise_round(scale)
+    }
+
+    fn alpha(&self) -> f32 {
+        self.alpha
     }
 
     fn is_framebuffer_effect(&self) -> bool {
@@ -175,7 +189,7 @@ mod vulkan_impl {
                 input_to_geo: pack_mat3(input_to_geo),
                 sample_transform: pack_mat3(sample_transform),
                 synoik_scale: self.scale,
-                synoik_alpha: 1.0,
+                synoik_alpha: self.alpha,
                 saturation: self.finish.saturation,
                 noise: self.finish.noise,
                 tint: self.finish.tint_premultiplied(),

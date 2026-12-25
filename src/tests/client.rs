@@ -43,6 +43,8 @@ use smithay::reexports::wayland_protocols::wp::text_input::zv3::client::zwp_text
 };
 use smithay::reexports::wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport;
 use smithay::reexports::wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
+use smithay::reexports::wayland_protocols::xdg::shell::client::xdg_popup::{self, XdgPopup};
+use smithay::reexports::wayland_protocols::xdg::shell::client::xdg_positioner::XdgPositioner;
 use smithay::reexports::wayland_protocols::xdg::shell::client::xdg_surface::{self, XdgSurface};
 use smithay::reexports::wayland_protocols::xdg::system_bell::v1::client::xdg_system_bell_v1::XdgSystemBellV1;
 use smithay::reexports::wayland_protocols::xdg::shell::client::xdg_toplevel::{self, XdgToplevel};
@@ -597,6 +599,37 @@ impl Client {
 
     pub fn layer(&mut self, surface: &WlSurface) -> &mut LayerSurface {
         self.state.layer(surface)
+    }
+
+    /// Ask for a `size`-square popup of the layer surface `parent`, with a grab — a bar's menu.
+    /// The initial commit is made and its configure will be acked; the caller maps it by
+    /// attaching a buffer to the returned surface.
+    pub fn create_grabbing_layer_popup(&mut self, parent: &WlSurface, size: i32) -> WlSurface {
+        let state = &mut self.state;
+        let surface = state
+            .compositor
+            .as_ref()
+            .unwrap()
+            .create_surface(&state.qh, ());
+        let wm_base = state.xdg_wm_base.as_ref().unwrap();
+        let positioner = wm_base.create_positioner(&state.qh, ());
+        positioner.set_size(size, size);
+        positioner.set_anchor_rect(0, 0, 1, 1);
+        let xdg_surface = wm_base.get_xdg_surface(&surface, &state.qh, ());
+        let popup = xdg_surface.get_popup(None, &positioner, &state.qh, ());
+        state.layer(parent).layer_surface.get_popup(&popup);
+        let seat = self.state.seat.as_ref().unwrap();
+        popup.grab(seat, 0);
+        surface.commit();
+        surface
+    }
+
+    /// Give a surface from [`Self::create_grabbing_layer_popup`] its content.
+    pub fn map_popup(&mut self, surface: &WlSurface) {
+        let spbm = self.state.spbm.as_ref().unwrap();
+        let buffer = spbm.create_u32_rgba_buffer(0, 0, 0, 0, &self.state.qh, ());
+        surface.attach(Some(&buffer), 0, 0);
+        surface.commit();
     }
 
     pub fn inhibit_shortcuts(&mut self, surface: &WlSurface) {
@@ -1656,11 +1689,44 @@ impl Dispatch<XdgSurface, ()> for State {
                 let window = state
                     .windows
                     .iter_mut()
-                    .find(|w| w.xdg_surface == *xdg_surface)
-                    .unwrap();
+                    .find(|w| w.xdg_surface == *xdg_surface);
+                let Some(window) = window else {
+                    // A popup.
+                    xdg_surface.ack_configure(serial);
+                    return;
+                };
                 let configure = window.pending_configure.clone();
                 window.configures_received.push((serial, configure));
             }
+            _ => unreachable!(),
+        }
+    }
+}
+
+impl Dispatch<XdgPositioner, ()> for State {
+    fn event(
+        _state: &mut Self,
+        _proxy: &XdgPositioner,
+        _event: <XdgPositioner as wayland_client::Proxy>::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qhandle: &QueueHandle<Self>,
+    ) {
+        unreachable!()
+    }
+}
+
+impl Dispatch<XdgPopup, ()> for State {
+    fn event(
+        _state: &mut Self,
+        _proxy: &XdgPopup,
+        event: <XdgPopup as wayland_client::Proxy>::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qhandle: &QueueHandle<Self>,
+    ) {
+        match event {
+            xdg_popup::Event::Configure { .. } | xdg_popup::Event::PopupDone => (),
             _ => unreachable!(),
         }
     }

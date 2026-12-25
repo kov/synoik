@@ -4,6 +4,7 @@
 
 use insta::assert_snapshot;
 use smithay::backend::input::ButtonState;
+use smithay::desktop::layer_map_for_output;
 use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
 use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::{
     Anchor, KeyboardInteractivity,
@@ -416,4 +417,90 @@ fn a_press_on_an_overlay_surface_misses_the_popover_beneath() {
     f.pointer_button(BTN_LEFT, ButtonState::Pressed);
     f.pointer_button(BTN_LEFT, ButtonState::Released);
     assert!(!f.synoik().panel_popover.grabs_input());
+}
+
+/// A bar's open menu goes with the bar when the overview opens. Its pointer grab has to end there,
+/// or the whole overview would answer to a menu nobody can see — including for a bar that takes no
+/// keyboard, whose grab no focus change ends (Waybar).
+#[test]
+fn opening_the_overview_ends_a_bars_popup_grab() {
+    use KeyboardInteractivity::{None as NoKeyboard, OnDemand};
+    for (layer, kb_interactivity, ends) in [
+        (Layer::Top, NoKeyboard, true),
+        (Layer::Top, OnDemand, true),
+        (Layer::Overlay, NoKeyboard, false),
+    ] {
+        let mut f = Fixture::new();
+        f.add_output(1, (1920, 1080));
+        let id = f.add_client();
+        let props = LayerConfigureProps {
+            anchor: Some(Anchor::Left),
+            kb_interactivity: Some(kb_interactivity),
+            ..Default::default()
+        };
+        let bar = map_layer(&mut f, id, layer, (40, 300), props);
+        let popup = f.client(id).create_grabbing_layer_popup(&bar, 100);
+        f.double_roundtrip(id);
+        f.client(id).map_popup(&popup);
+        f.double_roundtrip(id);
+        f.settle();
+        let grabbed = |f: &mut Fixture| f.synoik().seat.get_pointer().unwrap().is_grabbed();
+        assert!(grabbed(&mut f), "precondition: the menu has a grab");
+
+        f.synoik().layout.open_overview();
+        f.settle();
+        assert_eq!(grabbed(&mut f), !ends, "{layer:?} {kb_interactivity:?}");
+        assert_eq!(f.synoik().popup_grab.is_none(), ends);
+    }
+}
+
+/// A client's bar leaves with the desktop when the overview opens: it takes neither pointer nor
+/// keyboard, and comes back after. A surface holding the keyboard exclusively is a launcher, and
+/// stays, as does anything on the `Overlay` layer. Its reserved zone is kept throughout.
+#[test]
+fn a_top_layer_bar_is_inert_in_the_overview() {
+    use KeyboardInteractivity::{Exclusive, None as NoKeyboard, OnDemand};
+    for (layer, kb_interactivity, stays) in [
+        (Layer::Top, NoKeyboard, false),
+        (Layer::Top, OnDemand, false),
+        (Layer::Top, Exclusive, true),
+        (Layer::Overlay, NoKeyboard, true),
+    ] {
+        let mut f = Fixture::new();
+        f.add_output(1, (1920, 1080));
+        let id = f.add_client();
+        let props = LayerConfigureProps {
+            anchor: Some(Anchor::Left),
+            exclusive_zone: Some(40),
+            kb_interactivity: Some(kb_interactivity),
+            ..Default::default()
+        };
+        map_layer(&mut f, id, layer, (40, 300), props);
+        let output = f.synoik_output(1);
+        let zone = layer_map_for_output(&output).non_exclusive_zone();
+        let has_pointer = |f: &mut Fixture| {
+            pointer_motion_to(f, 19., 540.);
+            pointer_motion_to(f, 20., 540.);
+            f.settle();
+            f.synoik().pointer_contents.layer.is_some()
+        };
+        let case = format!("{layer:?} {kb_interactivity:?}");
+        assert!(has_pointer(&mut f), "{case}");
+
+        f.synoik().layout.open_overview();
+        f.settle();
+        assert_eq!(has_pointer(&mut f), stays, "{case}");
+        assert_eq!(layer_has_keyboard(&mut f), kb_interactivity == Exclusive);
+        assert_eq!(layer_map_for_output(&output).non_exclusive_zone(), zone);
+
+        // One mapped now is hidden from the start, and must not hold the keyboard unseen.
+        if kb_interactivity == OnDemand {
+            map_layer(&mut f, id, layer, (40, 300), props);
+            assert!(!layer_has_keyboard(&mut f), "{case}");
+        }
+
+        f.synoik().layout.close_overview();
+        f.settle();
+        assert!(has_pointer(&mut f), "{case}");
+    }
 }

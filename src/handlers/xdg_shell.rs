@@ -371,13 +371,13 @@ impl XdgShellHandler for State {
         } else if let Some(output) = self.synoik.layout.active_output() {
             let layers = layer_map_for_output(output);
 
-            // FIXME: somewhere here we probably need to check is_overview_open to match the logic
-            // in update_keyboard_focus().
-
-            if layers
-                .layer_for_surface(&root, WindowSurfaceType::TOPLEVEL)
-                .is_none()
-            {
+            if let Some(layer) = layers.layer_for_surface(&root, WindowSurfaceType::TOPLEVEL) {
+                if self.synoik.is_layer_surface_hidden(layer, layer.layer()) {
+                    trace!("ignoring popup grab because the overview hides its layer surface");
+                    let _ = PopupManager::dismiss_popup(&root, &popup);
+                    return;
+                }
+            } else {
                 // This is a grab for a regular window; check that there's no layer surface with a
                 // higher input priority.
 
