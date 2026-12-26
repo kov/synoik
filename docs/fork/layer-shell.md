@@ -82,6 +82,14 @@ is a setting of its own.
   draw GNOME's picture. Backlog. Closing it needs a blur source that changes with the client's commits;
   weigh that cost against `foundation.md` first.
 
-- **Never run against real clients.** Wanted: a bar (waybar), a launcher (fuzzel), a region picker
-  (slurp), a wallpaper (swaybg) and an on-screen keyboard (wvkbd), at 1× and a fractional scale, on
-  two displays, across an unplug.
+- **An on-screen keyboard covers the overview's dock.** `Overlay` surfaces stay up over the overview, so a
+  client's keyboard hides the dock and the lower part of the previews; the overview does not make room.
+
+## Tried with real clients
+
+On 2026-12-26, in a VM: waybar 0.15.0, fuzzel 1.14.0, slurp 1.5.0, swaybg 1.2.2 and wvkbd a7a1d7f. On one
+display at scales 1, 1.25, 1.5 and 2, in a session on the seat. On two displays, with one at 1.5, across an
+unplug and replug of each, with the headless backend. Placement, clicks, keyboard focus over a fullscreen
+window and in the overview, and region selection over the panel follow the rules above.
+
+Not tried: a second display on a real seat, touch, and what a client that commits every frame costs.

@@ -150,6 +150,11 @@ renders fine headless — the blank-GPU-client caveat does not apply to it.
 | `ImFocus::Shell(_)` | presses carrying text **or beginning a composition**, plus any key during one | the entry's own handler |
 | `ImFocus::None` | nothing | unchanged |
 
+A held-back key carries the modifiers it was typed with: `input_forward` on its own sends the ones held
+when the engine answers. Keys still waiting when the keyboard focus moves are delivered before it does, to
+the window they were typed at. Losing the focus ends a client's text input, as in mutter
+(`reset_text_input_focus`), so a program without one never waits for the engine.
+
 The shell path is narrower on purpose. Those entries sit at the bottom of ladders that fall
 through — the overview search gives way to grid navigation, then to hardcoded binds — and a
 fall-through has to produce a `FilterResult` synchronously. Deferring a key that *might* fall
