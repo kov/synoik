@@ -7626,8 +7626,8 @@ fn a_degenerate_caret_falls_back_to_the_pointer() {
 }
 
 /// A caret only describes the surface that sent it. Focus moving to another window must not leave
-/// the picker anchored at the old one — and nothing in `zwp_text_input_v3` says the rectangle is
-/// gone, so only the surface recorded with it can tell.
+/// the picker anchored at the old one, and nothing in `zwp_text_input_v3` says the rectangle is
+/// gone.
 #[test]
 fn a_caret_does_not_outlive_its_surface() {
     let mut f = Fixture::new();
@@ -7644,8 +7644,8 @@ fn a_caret_does_not_outlive_its_surface() {
 
     assert_eq!(
         f.synoik().input_method.as_ref().unwrap().focus(),
-        crate::input_method::ImFocus::Client,
-        "the engine is still on a client, so the surface check is what has to catch this"
+        crate::input_method::ImFocus::None,
+        "the window with the focus has no text input"
     );
     assert!(
         f.synoik_state().text_caret_rect().is_none(),
@@ -8198,6 +8198,105 @@ fn deferred_keys_are_delivered_in_typing_order() {
     );
 }
 
+/// A key held back for the engine reaches the client with the modifiers it was typed with. Shift is
+/// often up again by the time the engine answers, and the client works the character out from what
+/// it is told is held.
+#[test]
+fn a_held_back_key_keeps_the_modifiers_it_was_typed_with() {
+    let (mut f, id, requests, _seen) = im_fixture();
+    let _ = f.client(id).take_mods_events();
+
+    f.key_press(KEY_LEFTSHIFT);
+    f.key_press(KEY_A);
+    f.key_release(KEY_A);
+    f.key_release(KEY_LEFTSHIFT);
+    answer_im_keys(&mut f, &requests, false);
+    f.double_roundtrip(id);
+
+    assert_eq!(f.client(id).take_key_events().len(), 4);
+    assert_eq!(
+        f.client(id).take_mods_events(),
+        vec![1, 0],
+        "the client must see Shift go down before the letter, and up after it"
+    );
+}
+
+/// The engine may answer only some of the keys, and swallow the one that let go of a modifier. The
+/// client must not be left holding it.
+#[test]
+fn a_swallowed_modifier_release_does_not_stick_in_the_client() {
+    use crate::input_method::{ImRequest, ImUpdate};
+
+    let (mut f, id, requests, _seen) = im_fixture();
+    let _ = f.client(id).take_mods_events();
+
+    f.key_press(KEY_LEFTSHIFT);
+    f.key_release(KEY_LEFTSHIFT);
+    let ids: Vec<_> = std::iter::from_fn(|| requests.try_recv().ok())
+        .filter_map(|request| match request {
+            ImRequest::ProcessKey { id, .. } => Some(id),
+            _ => None,
+        })
+        .collect();
+    for (key, filtered) in ids.into_iter().zip([false, true]) {
+        f.synoik_state()
+            .on_im_update(ImUpdate::KeyResult { id: key, filtered });
+    }
+    f.double_roundtrip(id);
+
+    assert_eq!(f.client(id).take_mods_events().last(), Some(&0));
+}
+
+/// Text input ends with the focus it was enabled under. A program with none of its own (a game, a
+/// terminal, anything under Xwayland) gets its keys at once: the engine could swallow them, and has
+/// nowhere to put what it makes of them.
+#[test]
+fn text_input_does_not_outlive_the_focus_it_was_enabled_under() {
+    use crate::input_method::ImRequest;
+
+    let (mut f, _id, requests, _seen) = im_fixture();
+
+    let other = f.add_client();
+    map_focused_window(&mut f, other);
+    f.client(other).get_keyboard();
+    f.double_roundtrip(other);
+    let _ = f.client(other).take_key_events();
+    while requests.try_recv().is_ok() {}
+
+    f.key_press(KEY_A);
+    f.double_roundtrip(other);
+
+    assert_eq!(
+        f.client(other).take_key_events(),
+        vec![(KEY_A, WlKeyState::Pressed)],
+        "a client without text input must not wait for the engine"
+    );
+    assert!(
+        !std::iter::from_fn(|| requests.try_recv().ok())
+            .any(|request| matches!(request, ImRequest::ProcessKey { .. })),
+        "and the engine must not be asked about its keys"
+    );
+}
+
+/// Keys the engine still holds when the focus moves belong to the window they were typed at.
+#[test]
+fn keys_in_flight_go_to_the_window_they_were_typed_at() {
+    let (mut f, id, _requests, _seen) = im_fixture();
+    let other = f.add_client();
+    f.client(other).get_keyboard();
+
+    f.key_press(KEY_A);
+    map_focused_window(&mut f, other);
+    f.double_roundtrip(id);
+    f.double_roundtrip(other);
+
+    assert_eq!(
+        f.client(id).take_key_events(),
+        vec![(KEY_A, WlKeyState::Pressed)]
+    );
+    assert_eq!(f.client(other).take_key_events(), vec![]);
+}
+
 /// With no daemon answering, the key path must behave exactly as it does with no input method:
 /// keys go straight to the client. Anything else means an unreachable `ibus-daemon` costs the
 /// user their keyboard.
@@ -8512,7 +8611,7 @@ fn a_dead_key_composes_on_the_lock_screen() {
 fn a_modal_entry_takes_the_engine_from_the_client_underneath() {
     use crate::input_method::{ImFocus, ImRequest, ShellEntry};
 
-    let (mut f, id, requests, _seen) = im_fixture();
+    let (mut f, id, requests, seen) = im_fixture();
     assert_eq!(
         f.synoik().input_method.as_ref().unwrap().focus(),
         ImFocus::Client,
@@ -8537,11 +8636,15 @@ fn a_modal_entry_takes_the_engine_from_the_client_underneath() {
         "the client must be focused out before the dialog is focused in, got: {sent:?}"
     );
 
-    // Closing it gives the engine back to the client.
+    // Closing it gives the engine back to the client, which enables its text input again when the
+    // focus returns, as the protocol asks of it.
     f.synoik().run_dialog.close();
     f.synoik_state().update_keyboard_focus();
     f.settle();
     f.double_roundtrip(id);
+    f.client(id).enable_text_input();
+    f.double_roundtrip(id);
+    pump_im(&mut f, &seen);
     assert_eq!(
         f.synoik().input_method.as_ref().unwrap().focus(),
         ImFocus::Client,

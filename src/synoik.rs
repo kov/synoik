@@ -3992,6 +3992,9 @@ impl State {
                 }
             }
 
+            // Keys the input method still holds were typed at the window that is losing the focus.
+            self.flush_pending_im_keys();
+
             if let Some(grab) = &self.synoik.popup_grab {
                 if grab.has_keyboard_grab && Some(&grab.root) != focus.surface() {
                     trace!(

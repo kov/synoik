@@ -253,6 +253,38 @@ SABOTAGES = [
         'if self.alpha < 0.0 {',
         'tests::vulkan_render::vulkan_translucent_texture_element_claims_no_opaque_regions',
     ),
+    (
+        'a key held for the input method loses the modifiers it was typed with',
+        'src/input_method/mod.rs',
+        'KeyboardTarget::modifiers(&focus, &seat, self, mods, serial);',
+        'KeyboardTarget::modifiers(&focus, &seat, self, keyboard.modifier_state(), serial);',
+        'tests::gnome::a_held_back_key_keeps_the_modifiers_it_was_typed_with',
+    ),
+    (
+        'a modifier the input method swallowed stays held in the client',
+        'src/input_method/mod.rs',
+        'if keyboard.modifier_state() != delivered {',
+        'if keyboard.modifier_state() == delivered {',
+        'tests::gnome::a_swallowed_modifier_release_does_not_stick_in_the_client',
+    ),
+    (
+        "a program without text input has its keys sent to the input method",
+        'src/input_method/mod.rs',
+        """        if !active {
+            self.forget_client_text_input();
+        }""",
+        '',
+        'tests::gnome::text_input_does_not_outlive_the_focus_it_was_enabled_under',
+    ),
+    (
+        'a key typed at one window is delivered to the next',
+        'src/synoik.rs',
+        """            self.flush_pending_im_keys();
+
+            if let Some(grab)""",
+        """            if let Some(grab)""",
+        'tests::gnome::keys_in_flight_go_to_the_window_they_were_typed_at',
+    ),
 ]
 
 

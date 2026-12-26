@@ -38,7 +38,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use smithay::backend::input::KeyState;
-use smithay::input::keyboard::{Keycode, Keysym, ModifiersState};
+use smithay::input::keyboard::{KeyboardTarget, Keycode, Keysym, ModifiersState};
 use smithay::utils::{Logical, Rectangle, Serial, Size};
 use smithay::wayland::text_input::{TextInputEvent, TextInputSeat};
 
@@ -130,14 +130,16 @@ pub struct ShellKey {
 #[derive(Debug, Clone, Copy)]
 enum KeyDest {
     /// A Wayland client. The fields are what
-    /// [`smithay::input::keyboard::KeyboardHandle::input_forward`] needs, so that delivering the
-    /// key later is the same call it would have been synchronously.
+    /// [`smithay::input::keyboard::KeyboardHandle::input_forward`] needs, except for the
+    /// modifiers: that call sends the ones held when it runs, and this key may have been typed
+    /// under others.
     Client {
         keycode: Keycode,
         state: KeyState,
         serial: Serial,
         time: u32,
-        mods_changed: bool,
+        /// The modifiers this key left held, if it changed them.
+        mods: Option<ModifiersState>,
     },
     /// One of our own entries.
     Shell(ShellKey),
@@ -339,6 +341,9 @@ pub struct InputMethod {
     /// (`clutter-input-method.c:398-400`) — and a keyboard that delivers a release before its
     /// press leaves a key stuck down in the client.
     pending: VecDeque<PendingKey>,
+    /// The modifiers a held-back key last told the client about, until they are known to be the
+    /// ones held now. See [`State::settle_im_modifiers`].
+    delivered_mods: Option<ModifiersState>,
     next_key_id: u64,
     /// Consecutive keys that expired without a verdict, and whether that has crossed
     /// [`UNRESPONSIVE_AFTER`]. See [`InputMethod::is_unresponsive`].
@@ -378,6 +383,7 @@ impl InputMethod {
             done_pending: false,
             content_type: (ibus::purpose::FREE_FORM, 0),
             pending: VecDeque::new(),
+            delivered_mods: None,
             next_key_id: 0,
             desynced: Cell::new(false),
         }
@@ -494,12 +500,7 @@ impl State {
                 self.osk_text_input_enabled(already_focused);
             }
             TextInputEvent::Disabled => {
-                im.client_enabled = false;
-                // Back to free-form, as gnome-shell's reset does (`inputMethod.js:390`), so the
-                // client's declared type cannot outlive the input that declared it.
-                im.client_content_type = (ibus::purpose::FREE_FORM, 0);
-                self.synoik.im_surrounding = None;
-                self.synoik.im_cursor_rect = None;
+                self.forget_client_text_input();
                 self.sync_im_focus();
             }
             TextInputEvent::SurroundingText {
@@ -683,6 +684,18 @@ impl State {
         }
     }
 
+    /// The client's text input is over, and with it all the client said about it.
+    fn forget_client_text_input(&mut self) {
+        if let Some(im) = self.synoik.input_method.as_mut() {
+            im.client_enabled = false;
+            // Back to free-form, as gnome-shell's reset does (`inputMethod.js:390`), so the
+            // client's declared type cannot outlive the input that declared it.
+            im.client_content_type = (ibus::purpose::FREE_FORM, 0);
+        }
+        self.synoik.im_surrounding = None;
+        self.synoik.im_cursor_rect = None;
+    }
+
     /// Move the engine's focus to whatever owns text right now.
     ///
     /// Call it after anything that can change that: keyboard focus, a dialog opening or closing,
@@ -690,10 +703,23 @@ impl State {
     pub fn sync_im_focus(&mut self) {
         self.resync_im_state();
 
+        if self.synoik.input_method.is_none() {
+            return;
+        }
+        // Leaving a surface ends the text input that was enabled there, and nothing says so: the
+        // protocol has the client enable it again on its next `enter`.
+        let mut active = false;
+        self.synoik
+            .seat
+            .text_input()
+            .with_active_text_input(|_, _| active = true);
+        if !active {
+            self.forget_client_text_input();
+        }
+
         let Some(im) = self.synoik.input_method.as_ref() else {
             return;
         };
-
         let desired = match self.shell_im_entry() {
             Some(entry) => ImFocus::Shell(entry),
             None if im.client_enabled => ImFocus::Client,
@@ -817,7 +843,7 @@ impl State {
                 state,
                 serial,
                 time,
-                mods_changed,
+                mods: mods_changed.then_some(*mods),
             },
         )
     }
@@ -955,6 +981,8 @@ impl State {
         self.disarm_im_key_timeout();
         if still_pending {
             self.arm_im_key_timeout(KEY_TIMEOUT);
+        } else {
+            self.settle_im_modifiers();
         }
     }
 
@@ -972,6 +1000,7 @@ impl State {
             };
             self.forward_pending_key(key);
         }
+        self.settle_im_modifiers();
         self.disarm_im_key_timeout();
     }
 
@@ -1060,6 +1089,8 @@ impl State {
 
         if let Some(left) = next_deadline {
             self.arm_im_key_timeout(left);
+        } else {
+            self.settle_im_modifiers();
         }
     }
 
@@ -1075,12 +1106,40 @@ impl State {
                 state,
                 serial,
                 time,
-                mods_changed,
+                mods,
             } => {
                 let keyboard = self.synoik.seat.get_keyboard().unwrap();
-                keyboard.input_forward(self, keycode, state, serial, time, mods_changed);
+                keyboard.input_forward(self, keycode, state, serial, time, false);
+                // After the key, as smithay does it for libxkbcommon's sake.
+                if let (Some(mods), Some(focus)) = (mods, keyboard.current_focus()) {
+                    let seat = self.synoik.seat.clone();
+                    KeyboardTarget::modifiers(&focus, &seat, self, mods, serial);
+                    if let Some(im) = self.synoik.input_method.as_mut() {
+                        im.delivered_mods = Some(mods);
+                    }
+                }
             }
             KeyDest::Shell(key) => self.deliver_shell_key(key),
+        }
+    }
+
+    /// Tell the client which modifiers are held now, if the held-back keys left it with others: the
+    /// engine swallowed the key that changed them, or the compositor took it for itself meanwhile.
+    ///
+    /// Only once no key is waiting, or a key still to come would lose the modifiers it was typed
+    /// with.
+    fn settle_im_modifiers(&mut self) {
+        let Some(delivered) = self
+            .synoik
+            .input_method
+            .as_mut()
+            .and_then(|im| im.delivered_mods.take())
+        else {
+            return;
+        };
+        let keyboard = self.synoik.seat.get_keyboard().unwrap();
+        if keyboard.modifier_state() != delivered {
+            keyboard.advertise_modifier_state(self);
         }
     }
 
@@ -1240,8 +1299,8 @@ impl State {
         }
 
         // Asking the same handle the commit goes through, rather than our own view of the
-        // client's state: `client_enabled` is only as fresh as the last `sync_im_focus`, and it
-        // is `None` altogether on a seat with no input method running.
+        // client's state: `client_enabled` is only as fresh as the last `sync_im_focus`, and there
+        // is none altogether on a seat with no input method running.
         let mut active = false;
         self.synoik
             .seat
